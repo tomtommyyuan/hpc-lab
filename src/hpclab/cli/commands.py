@@ -2782,6 +2782,22 @@ def onboard_spec(
     }
 
 
+def _rejection_hint(reason: str, cluster_id: str) -> str | None:
+    """What to change after sbatch refused the onboarding job (reason starts with its reason code)."""
+    code = reason.split(":", 1)[0].strip()
+    if code in ("invalid_account", "invalid_qos"):
+        what = "account" if code == "invalid_account" else "qos"
+        return (
+            f"set the Slurm {what} hpclab submits with: hpclab cluster add {cluster_id} --profile <profile> "
+            f"--{what} <{what}>  (sacctmgr show assoc user=$USER lists yours)"
+        )
+    if code in ("invalid_partition", "access_denied", "partition_unavailable"):
+        return f"pick a partition you may use: hpclab onboard {cluster_id} --partition <name>"
+    if code in ("invalid_gres", "node_config_unavailable"):
+        return f"try another GPU type or partition: hpclab onboard {cluster_id} --gpu-type <type>"
+    return None
+
+
 def _attempt_line(data: dict[str, Any]) -> str:
     aid = data.get("focus_attempt_id")
     a = next((x for x in data.get("attempts") or [] if x.get("attempt_id") == aid), None)
@@ -2792,7 +2808,9 @@ def _attempt_line(data: dict[str, Any]) -> str:
         parts.append(str(a["scheduler_state"]))
     pending = data.get("pending") or {}
     if pending and a.get("scheduler_state") == "PENDING":
-        parts.append(f"({pending.get('reason_code')}: {pending.get('explanation')})")
+        said = [str(x) for x in (pending.get("reason_code"), pending.get("explanation")) if x]
+        if said:
+            parts.append(f"({': '.join(said)})")
     if a.get("phase") == "terminal":
         parts.append(f"app {a.get('app_state')} · results {a.get('result_state')}")
     return " ".join(parts)
@@ -2942,6 +2960,16 @@ def onboard(
             V.next_steps(["hpclab prepare <your spec>.yaml   # with a smoke: block for your own environment"])
         )
         return
+    if a.get("phase") == "submission_rejected":
+        # sbatch refused it: nothing ran, so the scheduler/app/result axes are all "unknown" and
+        # would hide the one thing that matters - why Slurm said no
+        reason = str(a.get("reason") or "no reason recorded")
+        out(Text(f"FAIL: Slurm refused the smoke job: {reason}", style="bold red"))
+        hint = _rejection_hint(reason, cluster_id)
+        if hint:
+            out(V.T(f"  {hint}", "yellow"))
+        out(V.next_steps([f"hpclab inspect {run_id}", f"hpclab cluster inspect {cluster_id}"]))
+        raise typer.Exit(EXIT_ERROR)
     out(
         Text(
             f"FAIL: the smoke job ended {a.get('scheduler_state')} / app {a.get('app_state')} / results {a.get('result_state')}",
