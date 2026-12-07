@@ -89,6 +89,7 @@ from hpclab.services.diagnosis import (
     CODE_CATEGORY,
     AttemptFacts,
     Diagnosis,
+    checkpoint_was_requested,
     diagnose,
     resource_patch_from_hint,
 )
@@ -824,6 +825,7 @@ def _facts(a: dict[str, Any], *, previous_codes: list[str], cluster: ResolvedClu
             "preemptible": rule.preemptible if rule is not None else None,
             "result_state": a.get("result_state"),
             "previous_codes": tuple(previous_codes),
+            "checkpoint_requested": checkpoint_was_requested(a),
         }
     )
 

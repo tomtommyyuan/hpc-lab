@@ -35,7 +35,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, get_args
 
@@ -241,6 +241,9 @@ class AttemptFacts(_Frozen):
     result_state: str | None = None
     # Primary diagnosis codes of earlier attempts of the same Run (oldest first).
     previous_codes: tuple[str, ...] = ()
+    # hpclab itself sent the checkpoint signal (run_cancel mode='request_checkpoint' was sent or
+    # confirmed): a signal stop is then the requested pause, not a walltime problem.
+    checkpoint_requested: bool = False
 
     @model_validator(mode="before")
     @classmethod
@@ -267,6 +270,15 @@ class AttemptFacts(_Frozen):
     @classmethod
     def _restart(cls, v: Any) -> Any:
         return 0 if v is None else v
+
+
+def checkpoint_was_requested(attempt: Mapping[str, Any]) -> bool:
+    """True when hpclab sent this attempt's checkpoint signal on request (run_cancel
+    mode='request_checkpoint', cancel_state 'sent' or 'confirmed'), from a ledger attempt row."""
+    return attempt.get("cancel_mode") == "request_checkpoint" and attempt.get("cancel_state") in (
+        "sent",
+        "confirmed",
+    )
 
 
 class DiagnosisItem(_Frozen):
@@ -2122,13 +2134,38 @@ def _b_warning_signal(ctx: _Ctx) -> _Draft | None:
         or f.exit_code == 0
         or (f.exit_code is None and f.app_state is AppState.KILLED)
     )
+    ckpt = f.checkpoint_available
+    evidence = [ctx.sched_line, *ctx.evidence("_hpclab_signal", 1), *ctx.evidence("_wrapper_finished", 1)]
+    if f.checkpoint_requested:
+        # hpclab sent the signal on request (run_cancel mode='request_checkpoint'): the job did not
+        # run out of time, so neither "timeout" nor "more time" applies (seen on a real cluster).
+        text = (
+            f"The program received SIG{sig} because hpclab was asked to checkpoint it (run_cancel "
+            "mode='request_checkpoint') and stopped: the requested pause, not a crash and not a walltime problem."
+        )
+        if ckpt is False:
+            text += (
+                " But no checkpoint was found: the signal handler did not write one to $HPCLAB_CHECKPOINT_DIR. "
+                "Fix that before relying on checkpoint requests."
+            )
+        else:
+            text += " Resume from the checkpoint it wrote when it should continue."
+        return _Draft(
+            "cancelled",
+            "high" if clean_stop else "medium",
+            evidence,
+            text,
+            ["fix_code"] if ckpt is False else ["resume"],
+            {},
+            "wrapper",
+            title=f"Stopped on hpclab's checkpoint request (SIG{sig})",
+        )
     parts = [
         f"The program received SIG{sig} (the walltime warning requested with --signal, i.e. "
         "resilience.stop_behavior=checkpoint_and_exit, or an hpclab request_checkpoint) and stopped before the time "
         "limit: the planned checkpoint-and-exit path, not a crash."
     ]
     advice = _timeout_hint(f)
-    ckpt = f.checkpoint_available
     strategies: list[Strategy]
     if ckpt is False:
         parts.append(
@@ -2145,7 +2182,6 @@ def _b_warning_signal(ctx: _Ctx) -> _Draft | None:
         )
         strategies = ["resume", "adjust_resources"]
     parts.extend(advice.sentences)
-    evidence = [ctx.sched_line, *ctx.evidence("_hpclab_signal", 1), *ctx.evidence("_wrapper_finished", 1)]
     return _Draft(
         "timeout",
         "high" if clean_stop else "medium",
