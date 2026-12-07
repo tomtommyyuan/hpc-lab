@@ -1946,7 +1946,7 @@ def check_scheduler_test(
         return finding(
             "scheduler_test",
             "warn" if retry_later else "fail",
-            f"sbatch --test-only refused the job: {exc.message}",
+            f"sbatch --test-only refused the job: {exc.message.removeprefix('sbatch refused the job: ')}",
             reason_code=exc.details.get("reason_code"),
             stderr=str(exc.details.get("stderr") or "")[-500:] or None,
             label=run.label,

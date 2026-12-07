@@ -447,6 +447,30 @@ def classify_sbatch_failure(stderr: str, stdout: str = "") -> SbatchFailure:
     return SbatchFailure("ambiguous", "unrecognized_failure", message)
 
 
+# ``sbatch --test-only`` reports a controller refusal through slurm_perror("allocation failure"):
+# an unprefixed ``allocation failure: <reason>`` line and no "Batch job submission failed:" line
+# (seen on Slurm 25.11). A test-only call never queues a job, so reading that line as a refusal
+# cannot hide a submission.
+_TEST_ONLY_REFUSAL_RE = re.compile(r"^\s*allocation failure:\s*(?P<reason>\S.*?)\s*$", re.MULTILINE)
+
+
+def classify_test_only_failure(stderr: str, stdout: str = "") -> SbatchFailure:
+    """``classify_sbatch_failure`` for ``sbatch --test-only``, which also reads the
+    ``allocation failure: <reason>`` line sbatch prints there instead of a 'submission failed' line."""
+    failure = classify_sbatch_failure(stderr, stdout)
+    if failure.kind == "rejected":
+        return failure
+    text = "\n".join(p for p in (stderr, stdout) if p)
+    m = _TEST_ONLY_REFUSAL_RE.search(text)
+    if m is None or any(pat.search(m.group("reason")) for _, pat in _AMBIGUOUS_PATTERNS):
+        return failure  # e.g. "Socket timed out": the controller never answered
+    own = [ln.strip() for ln in text.splitlines() if _SBATCH_LINE_RE.match(ln)]
+    lines = [*own, m.group(0).strip()]
+    code = _rejection_code("\n".join(lines)) or "controller_refused"
+    # keep a site plugin's hint ("You must specify --account=...") next to Slurm's reason
+    return SbatchFailure("rejected", code, "; ".join(dict.fromkeys(lines)))
+
+
 def _rejection_code(sbatch_lines: str) -> str | None:
     for code, pat in _REJECTION_PATTERNS:
         if pat.search(sbatch_lines):
@@ -1342,7 +1366,7 @@ class SlurmScheduler:
             est = parse_test_only(stderr) or parse_test_only(stdout)
             raw = est.raw if est else (stderr.strip() or stdout.strip())
             return SubmitResponse(job_id="", cluster_name=None, raw=raw, submitted_at=received_at)
-        failure = classify_sbatch_failure(stderr, stdout)
+        failure = classify_test_only_failure(stderr, stdout)
         if failure.kind == "rejected":
             raise _failure_error(failure, details)
         raise TransportError(f"sbatch --test-only could not be evaluated: {failure.message}", details=details)
@@ -2189,7 +2213,7 @@ class SlurmScheduler:
         res = self.transport.run(argv, timeout=self.submit_timeout_s)
         details: dict[str, object] = {"exit_code": res.exit_code, "stderr": res.stderr[-2000:]}
         if res.exit_code != 0:
-            failure = classify_sbatch_failure(res.stderr, res.stdout)
+            failure = classify_test_only_failure(res.stderr, res.stdout)
             if failure.kind == "rejected":
                 raise _failure_error(failure, details)
             raise TransportError(

@@ -330,6 +330,18 @@ def test_test_only_failures(fake: FakeTransport, sched: SlurmScheduler) -> None:
     with pytest.raises(TransportError) as exc2:
         sched.test_only(JobShape(partition="gpu"))
     assert not isinstance(exc2.value, SubmissionRejected)
+    # Slurm 25.11's --test-only wording (seen on a real cluster): "allocation failure: <reason>"
+    fake.on(
+        "sbatch",
+        "",
+        "sbatch: error: You must specify --account=yourgroup in your srun/sbatch for the job to start\n"
+        "allocation failure: Invalid account or account/partition combination specified\n",
+        rc=1,
+        when=lambda a: "--test-only" in a,
+    )
+    with pytest.raises(SubmissionRejected) as exc3:
+        sched.test_only(JobShape(partition="gpu"))
+    assert exc3.value.details["reason_code"] == "invalid_account"
     for bad in (
         {"time": "soon"},
         {"mem": "64 GB"},
