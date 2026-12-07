@@ -1,0 +1,79 @@
+# Checks for every pull request and for main. The same commands are listed in CONTRIBUTING.md,
+# so a contributor (or an agent) can run them before pushing.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    name: Lint, types, generated docs
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.12"
+      - run: uv sync --frozen
+      - run: uv run ruff check src tests scripts benchmarks
+      - run: uv run ruff format --check src tests scripts
+      - run: uv run mypy
+      - run: uv run python scripts/gen_docs.py --check
+
+  fast:
+    name: Fast tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.12"
+      - run: uv sync --frozen
+      - run: uv run pytest -m "not sim and not slow"
+
+  sim:
+    name: Simulator end-to-end tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.12"
+      - run: uv sync --frozen
+      - run: uv run pytest -m "sim and not slow"
+
+  package:
+    name: Wheel installs and runs in a clean environment
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.12"
+      - run: uv build
+      - name: Install the wheel into an empty environment
+        run: |
+          uv venv "$RUNNER_TEMP/clean" --python 3.12
+          uv pip install --python "$RUNNER_TEMP/clean/bin/python" dist/*.whl
+      - name: Run the installed command outside the checkout
+        working-directory: ${{ runner.temp }}
+        run: |
+          "$RUNNER_TEMP/clean/bin/hpclab" --version
+          "$RUNNER_TEMP/clean/bin/hpclab" demo --fast

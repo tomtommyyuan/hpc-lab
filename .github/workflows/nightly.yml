@@ -1,0 +1,50 @@
+# The slow part: every test including the slow simulator ones, and the fault-injection matrix
+# (controller crashes, lost sbatch replies, accounting lag, expired logins) with five repetitions.
+name: Nightly
+
+on:
+  schedule:
+    - cron: "17 9 * * *" # 09:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  full:
+    name: Full test suite (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.12"
+      - run: uv sync --frozen
+      - run: uv run pytest
+
+  fault-matrix:
+    name: Fault-injection matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.12"
+      - run: uv sync --frozen
+      - run: uv run python benchmarks/fault_matrix.py --out "$RUNNER_TEMP/fault-matrix"
+      - name: Add the summary to the run page
+        if: always()
+        run: |
+          summary="$RUNNER_TEMP/fault-matrix/fault_matrix.md"
+          if [ -f "$summary" ]; then cat "$summary"; else echo "The fault matrix wrote no summary."; fi >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: fault-matrix
+          path: ${{ runner.temp }}/fault-matrix/

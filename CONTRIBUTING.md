@@ -84,6 +84,15 @@ fault matrix and include its summary line in the pull request:
 uv run python benchmarks/fault_matrix.py --quick --out /tmp/fm   # 14 scenarios x 1 rep, about 2 min
 ```
 
+### Continuous integration
+
+GitHub Actions runs the same commands on every pull request and on `main`
+(`.github/workflows/ci.yml`): Ruff, mypy and the generated-docs check, the fast suite on Linux
+and macOS, the simulator tests on Linux, and a build of the wheel that is installed into an empty
+environment and has to run `hpclab demo --fast` outside the checkout. A nightly workflow
+(`nightly.yml`) runs every test on both systems and the full fault matrix, and attaches the
+matrix summary to the run. A pull request is merged only when CI is green.
+
 ### Generated and checked docs
 
 `docs/tools.md` and `docs/cli.md` are generated from the MCP catalog, the service schemas and
