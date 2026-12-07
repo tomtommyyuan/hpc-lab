@@ -135,6 +135,35 @@ def test_test_only_queues_nothing(sim: SimCluster, run_cli, write_script) -> Non
     assert "Job 1000 to start" in again.stderr  # the id was not consumed
 
 
+def test_sbatch_stores_hold_and_dependency_reasons_at_submit(
+    sim: SimCluster, run_cli, write_script, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """slurmctld sets ``JobHeldUser`` (``_job_create``) and ``Dependency`` (``job_independent``)
+    while it accepts the job, so squeue shows them the moment sbatch has returned. No job runner
+    starts here (so no scheduling pass ever runs): only sbatch itself can have stored a reason."""
+    from hpclab.sim import cmd_sbatch
+
+    monkeypatch.setattr(cmd_sbatch, "spawn_runner", lambda state, job_id: 0)
+
+    def submit(*options: str) -> str:
+        res = run_cli("sbatch", "--parsable", *options, str(write_script("true")))
+        assert res.rc == 0, res.stderr
+        return res.stdout.strip()
+
+    def queue(job_id: str) -> list[str]:
+        return run_cli("squeue", "-h", "-j", job_id, "-o", "%T|%r").stdout.splitlines()
+
+    plain = submit()
+    failed = sim.inject_job(state="FAILED", submit_time=1000.0, start_time=1010.0, end_time=1020.0)
+    assert queue(submit("--hold")) == ["PENDING|JobHeldUser"]
+    assert queue(submit("--hold", "--array=0-1")) == ["PENDING|JobHeldUser"] * 2
+    assert queue(submit(f"--dependency=afterok:{plain}")) == ["PENDING|Dependency"]
+    assert queue(submit(f"--dependency=afterok:{failed}")) == ["PENDING|DependencyNeverSatisfied"]
+    assert queue(submit("--hold", f"--dependency=afterok:{plain}")) == ["PENDING|JobHeldUser"]
+    # Priority, Resources... come from the scheduler: (None) until its first pass, as on a real cluster.
+    assert queue(plain) == ["PENDING|None"]
+
+
 def test_squeue_on_empty_queue_and_unknown_ids(sim: SimCluster, run_cli) -> None:
     res = run_cli("squeue")
     assert res.rc == 0 and res.stdout.split() == [

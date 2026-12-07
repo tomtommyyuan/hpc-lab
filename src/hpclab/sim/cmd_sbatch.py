@@ -3,7 +3,9 @@ texts, fault injection, job creation and runner spawn.
 
 Real behaviors reproduced: CLI options override ``#SBATCH`` directives; directives stop at the
 first command line; the script is copied at submit time (editing it later does not change the
-queued job); relative ``--output`` paths resolve against the job's working directory; with
+queued job); relative ``--output`` paths resolve against the job's working directory; a held
+job or one with an unmet dependency is queued with its reason (``JobHeldUser``, ``Dependency``),
+other reasons appear with the first scheduling pass; with
 ``--parsable`` stdout is ``<id>`` (``<id>;<cluster>`` in multi-cluster mode); ``--test-only``
 prints ``sbatch: Job N to start at T using P processors on nodes X in partition Y`` to stderr
 and queues nothing.
@@ -27,7 +29,7 @@ from dataclasses import dataclass, replace
 from hpclab.sim.cmdutil import Ctx, Opt, Parsed, UsageError, flag, parse_args, split_list, sval
 from hpclab.sim.config import PartitionConfig, SimConfig
 from hpclab.sim.formats import compress_hostlist, expand_hostlist, parse_mem_mb, parse_time_limit, slurm_time
-from hpclab.sim.scheduler import estimate_start, plan
+from hpclab.sim.scheduler import estimate_start, plan, submit_reason
 from hpclab.sim.state import SimJob, SimState
 
 PROG = "sbatch"
@@ -575,6 +577,11 @@ def _submit(ctx: Ctx, values: Parsed, template: SimJob, text: str, tasks: list[i
                 return _print_refusal(ctx, (f"{FAILED} {MSG_SOCKET_TIMEOUT}",))
         # Only a call made through SimTransport (which carries a call id) can lose its reply.
         lost = bool(ctx.call_id) and state.consume(conn, "sbatch_lose_reply")
+        # A hold or an unmet dependency is known now: the job is stored with that reason. Leaving
+        # it to the first scheduling pass (in the job's runner, a process that is not even
+        # started yet) would let squeue show such a job as PENDING (None) for a moment.
+        by_id = {j.job_id: j for j in state.load_jobs(conn)} if template.dependency else {}
+        reason = submit_reason(template, by_id)
         array_job_id: int | None = None
         for task in tasks if tasks is not None else [None]:
             job_id = state.allocate_job_id(conn)
@@ -597,6 +604,7 @@ def _submit(ctx: Ctx, values: Parsed, template: SimJob, text: str, tasks: list[i
                 array_task_id=task,
                 script_path=_spool_script(state, job_id, text),
                 fate=fate,
+                reason=reason,
             )
             state.put_job(conn, job)
             created.append(job)

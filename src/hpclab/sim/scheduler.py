@@ -78,6 +78,19 @@ def dependency_status(job: SimJob, by_id: Mapping[int, SimJob]) -> str | None:
     return "Dependency" if waiting else None
 
 
+def submit_reason(job: SimJob, by_id: Mapping[int, SimJob]) -> str | None:
+    """The pending reason slurmctld already assigns while it accepts a job, before any
+    scheduling pass: a hold (``_job_create``: priority 0 -> ``JobHeldUser``) or an unmet
+    dependency (``job_independent``). sbatch stores it with the new job, so squeue never shows
+    such a job without its reason.
+
+    None for every other job: ``Priority``, ``Resources``... come from a scheduling pass, and
+    until the first one squeue shows ``(None)``, as on a real cluster."""
+    if job.hold:
+        return "JobHeldUser"
+    return dependency_status(job, by_id)
+
+
 def _find(by_id: Mapping[int, SimJob], token: str) -> SimJob | None:
     base = token.split("_", 1)[0]
     if not base.isdigit():
@@ -160,10 +173,8 @@ def plan(
     for job in sorted((j for j in jobs if j.state == "PENDING"), key=lambda j: (j.submit_time, j.job_id)):
         part = cfg.partition(job.partition)
         reason: str | None
-        if job.hold:
-            reason = "JobHeldUser"
-        elif (dep := dependency_status(job, by_id)) is not None:
-            reason = dep
+        if (known := submit_reason(job, by_id)) is not None:
+            reason = known
         elif now < job.submit_time + pending_delay_s:
             reason = "Priority"
         elif part is None or part.state.upper() != "UP":

@@ -24,7 +24,7 @@ from hpclab.sim.formats import (
     slurm_time,
 )
 from hpclab.sim.jobrunner import expand_pattern, job_environment
-from hpclab.sim.scheduler import dependency_status, estimate_start, plan
+from hpclab.sim.scheduler import dependency_status, estimate_start, plan, submit_reason
 from hpclab.sim.state import SimJob
 from hpclab.sim.transport import command_name
 
@@ -324,6 +324,17 @@ def test_dependency_status(dependency: str, dep_state: str, status: str | None) 
     dep = _job(1, state=dep_state)
     job = _job(2, dependency=dependency)
     assert dependency_status(job, {1: dep, 2: job}) == status
+
+
+def test_submit_reason_is_what_slurmctld_knows_before_any_scheduling_pass() -> None:
+    by_id = {1: _job(1, state="RUNNING")}
+    assert submit_reason(_job(2, hold=True), by_id) == "JobHeldUser"
+    assert submit_reason(_job(3, hold=True, dependency="afterok:1"), by_id) == "JobHeldUser"
+    assert submit_reason(_job(4, dependency="afterok:1"), by_id) == "Dependency"
+    assert submit_reason(_job(5, dependency="afternotok:1"), {1: _job(1, state="COMPLETED")}) == (
+        "DependencyNeverSatisfied"
+    )
+    assert submit_reason(_job(6, gpus=64), by_id) is None  # Resources/Priority: the scheduler's call
 
 
 def test_estimate_start_uses_running_time_limits() -> None:
