@@ -17,6 +17,9 @@ htmlcov/
 .vscode/
 *.swp
 
+# Claude Code: settings.json and hooks/ are shared, personal overrides are not
+.claude/settings.local.json
+
 # Local hpclab state (never commit a ledger, overlays or a simulator)
 .hpclab/
 *.db

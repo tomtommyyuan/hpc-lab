@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# Refuse a commit message that contains a personal identifier: a pushed message cannot be
+# taken back. Enabled together with pre-commit by `git config core.hooksPath .githooks`.
+set -u
+exec uv run python scripts/check_identifiers.py "$1"

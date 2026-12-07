@@ -18,7 +18,12 @@ compatibility).
 - **Continuous integration.** GitHub Actions runs Ruff, mypy, the generated-docs check, the fast
   suite on Ubuntu and macOS, the simulator suite, and a clean install of the wheel followed by
   `hpclab demo --fast` on every pull request. A nightly workflow runs the full suite and the
-  quick fault matrix.
+  full fault matrix.
+- **Guidance and hooks for coding agents.** `CLAUDE.md` holds the commands and the rules that
+  are expensive to break. Two Claude Code hooks act while an agent works: one formats and lints
+  each Python file it edits, the other denies a raw `sbatch`, `scancel` or `scontrol update`
+  that would bypass hpclab. Two git hooks (`git config core.hooksPath .githooks`) check staged
+  changes and commit messages for lint errors, stale generated docs and personal identifiers.
 
 ### Fixed
 

@@ -25,8 +25,8 @@ jobs:
         with:
           python-version: "3.12"
       - run: uv sync --frozen
-      - run: uv run ruff check src tests scripts benchmarks
-      - run: uv run ruff format --check src tests scripts
+      - run: uv run ruff check src tests scripts benchmarks .claude
+      - run: uv run ruff format --check src tests scripts .claude
       - run: uv run mypy
       - run: uv run python scripts/gen_docs.py --check
 

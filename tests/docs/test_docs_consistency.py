@@ -1,7 +1,7 @@
 """The hand-written docs must agree with the repository and the CLI.
 
-* Every relative link in README.md, CONTRIBUTING.md, SECURITY.md, CHANGELOG.md, docs/**, the
-  bundled agent skills (skills/*/SKILL.md) and the example READMEs (examples/*/README.md) points
+* Every relative link in README.md, CONTRIBUTING.md, SECURITY.md, CHANGELOG.md, CLAUDE.md,
+  docs/**, the bundled agent skills (skills/*/SKILL.md) and the example READMEs (examples/*/README.md) points
   to a file that exists, and every ``#anchor`` to a heading that exists.
 * Every ``hpclab ...`` invocation in those files (commands in ``bash``/``console`` blocks,
   inline code spans) names a real command of the Typer tree, and every ``--option`` it uses is
@@ -26,7 +26,7 @@ from typing import Any
 import pytest
 
 REPO = Path(__file__).resolve().parents[2]
-TOP_LEVEL = ["README.md", "CONTRIBUTING.md", "SECURITY.md", "CHANGELOG.md"]
+TOP_LEVEL = ["README.md", "CONTRIBUTING.md", "SECURITY.md", "CHANGELOG.md", "CLAUDE.md"]
 GLOBAL_OPTIONS_WITH_VALUE = {"--home", "--timeout"}
 GLOBAL_FLAGS = {"--json", "--version", "--help"}
 

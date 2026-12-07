@@ -13,6 +13,7 @@ Python 3.12+ and [uv](https://docs.astral.sh/uv/).
 
 ```bash
 uv sync                                   # runtime + dev dependencies into .venv
+git config core.hooksPath .githooks       # once per clone: pre-commit and commit-msg checks
 uv run hpclab --version                   # hpclab 0.1.0
 export HPCLAB_HOME=/tmp/hpclab-dev        # never experiment in your real ~/.hpclab
 uv run hpclab init --sim                  # local Slurm simulator as cluster "sim"
@@ -23,6 +24,13 @@ The CLI autostarts one controller per `HPCLAB_HOME`. After changing service or c
 run `uv run hpclab controller restart` so the running controller picks it up. Code snapshots
 are read-only on purpose, so clean up a scratch home with
 `chmod -R u+w "$HPCLAB_HOME" && rm -rf "$HPCLAB_HOME"`.
+
+The git hooks run Ruff on the staged Python files, check that the generated docs are current,
+and scan the added lines and the commit message for personal identifiers
+(`scripts/check_identifiers.py`). Coding agents should read [CLAUDE.md](CLAUDE.md) first: it is
+the short version of this file, and `.claude/settings.json` adds two Claude Code hooks, one
+that lints every edited Python file and one that refuses raw `sbatch`/`scancel` commands.
+`tests/hooks/` pins what each hook does.
 
 Runtime dependencies are deliberately few (`mcp`, `pydantic`, `typer`, `rich`, `pyyaml`); no
 numpy, scipy or pandas at runtime (the statistics are hand-written and tested). Adding a
@@ -43,6 +51,8 @@ runtime dependency needs a strong reason.
 | `profiles/`, `skills/`, `examples/` | Bundled into the wheel: site profiles and overlay templates, Claude Code skills, the `tiny-classifier` example. |
 | `benchmarks/` | The fault-injection matrix and its latest results. |
 | `scripts/gen_docs.py` | Generates `docs/tools.md` and `docs/cli.md` from the code. |
+| `scripts/check_identifiers.py` | Scans staged changes or a file for personal identifiers; the git hooks call it. |
+| `CLAUDE.md`, `.claude/`, `.githooks/` | Guidance and hooks for coding agents, and the git hooks. |
 | `tests/<area>/` | Tests per area; `tests/conftest.py` has the `hpclab_home`, `paths`, `fake_clock` and `db` fixtures. |
 
 ## Tests
@@ -70,8 +80,8 @@ Markers are declared in `pyproject.toml`:
 Before you open a pull request:
 
 ```bash
-uv run ruff check src tests scripts benchmarks
-uv run ruff format --check src tests scripts
+uv run ruff check src tests scripts benchmarks .claude
+uv run ruff format --check src tests scripts .claude
 uv run mypy
 uv run pytest -m "not sim and not slow"
 uv run pytest -m sim                      # when you touched submission, observation, the controller or the sim
