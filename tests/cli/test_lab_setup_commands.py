@@ -535,6 +535,8 @@ def test_onboard_runs_a_smoke_job_and_reports_pass(cli: Cli) -> None:
     assert spec.cluster == "sim" and spec.resources.gpus == 1 and spec.resources.time == "00:10:00"
     assert spec.resources.partition == "gpu" and spec.resources.gpu_type == "a100"
     assert spec.outputs[0].path == "{output_dir}/metrics.json"
+    # stateless smoke script: declared resumable so preemptible free partitions pass the gate
+    assert spec.resilience is not None and spec.resilience.resumable
     assert seen["script_existed"] and "nvidia-smi" in seen["script"] and "hpclab.metrics/v1" in seen["script"]
     assert not seen["root"].exists()  # the temporary project is cleaned up
     assert [m for m in cli.client.methods() if m == "run_inspect"] == ["run_inspect"] * 3
