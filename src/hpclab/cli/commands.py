@@ -2760,6 +2760,9 @@ def onboard_spec(
         "entrypoint": {"argv": ["python3", "hpclab_gpu_smoke.py"]},
         "runtime": {"python": "python3"},
         "resources": resources,
+        # The smoke script keeps no state, so a preemption that restarts it from scratch is a
+        # correct resume: onboarding must work on preemptible (scavenger/free) partitions.
+        "resilience": {"resumable": True},
         "outputs": [
             {
                 "name": "metrics",
