@@ -708,6 +708,9 @@ def test_partitions_aggregate_gpu_capacity(fake: FakeTransport, sched: SlurmSche
     assert lo.gpu_types["h200"] == {"total": 16, "used": 1, "free": 7, "unavailable": 8}
     assert lo.preemptible is True  # PreemptMode=REQUEUE and lowest PriorityTier
     assert parts["interactive"].gpu_types == {"untyped": {"total": 8, "used": 2, "free": 6, "unavailable": 0}}
+    # idle GPUs per healthy node, so a cluster-wide total can count shared nodes once
+    assert gpu.free_by_node == {"gpu-node-1": 5, "gpu-node-4": 8}
+    assert lo.free_by_node == {"gpu-node-6": 7}  # gpu-node-8 drains, gpu-node-9 is powered down
     assert parts["interactive"].preemptible is False
     assert parts["cpu"].gpu_types == {} and parts["cpu"].preemptible is False
     new = parts["gpu-new"]

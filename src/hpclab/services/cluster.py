@@ -1063,11 +1063,26 @@ class _Inspector:
                 )
             )
         status: CheckStatus = "warn" if any(f.severity == "warn" for f in findings) else "ok"
-        total_free = sum(v.get("free", 0) for p in parts for v in p.gpu_types.values())
+        # A node usually belongs to several partitions: count its idle GPUs once, not once per
+        # partition (summing partitions overstated one cluster's idle GPUs ~2x). Adapters without per-node
+        # data fall back to their partition sums.
+        free_by_node: dict[str, int] = {}
+        free_elsewhere = 0
+        for p in parts:
+            if p.free_by_node:
+                free_by_node.update(p.free_by_node)
+            else:
+                free_elsewhere += sum(v.get("free", 0) for v in p.gpu_types.values())
+        total_free = sum(free_by_node.values()) + free_elsewhere
+        where = (
+            f" on {len(free_by_node)} healthy node(s)"
+            if free_by_node and not free_elsewhere
+            else " on healthy nodes"
+        )
         return CheckResult(
             name="capacity",
             status=status,
-            summary=f"{len(parts)} partition(s); {total_free} GPU(s) idle on healthy nodes right now",
+            summary=f"{len(parts)} partition(s); {total_free} GPU(s) idle{where} right now",
             findings=findings,
             data={"partitions": entries},
             source="sinfo --Node + scontrol show partition",
