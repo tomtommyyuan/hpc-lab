@@ -490,6 +490,7 @@ def _r_workflow(d: dict[str, Any], env: dict[str, Any], args: dict[str, Any]) ->
         out.append(g)
     if d.get("skipped_count"):
         out.append(f"skipped (already done): {d['skipped_count']}")
+    out += _submission_note(d)  # before the cells: a long list is cut from the end
     cells = d.get("cells") or []
     if cells:
         out.append("cells:")
@@ -565,9 +566,16 @@ def _foreign(d: dict[str, Any]) -> Lines:
     return out
 
 
+def _submission_note(d: dict[str, Any]) -> Lines:
+    """Submissions whose outcome was ever uncertain, as the service worded it; no line when there
+    were none. It leads the body: a long table is cut from the end, never this line."""
+    note = d.get("submission_note")
+    return [f"uncertain submissions: {note}"] if note else []
+
+
 def _r_runs_list(d: dict[str, Any], env: dict[str, Any], args: dict[str, Any]) -> Lines:
     if d.get("view") == "grid" and d.get("grid"):
-        return _grid_lines(d) + _foreign(d)
+        return _submission_note(d) + _grid_lines(d) + _foreign(d)
     rows = []
     for r in d.get("runs") or []:
         la = r.get("latest_attempt") or {}
@@ -593,12 +601,67 @@ def _r_runs_list(d: dict[str, Any], env: dict[str, Any], args: dict[str, Any]) -
             ]
         )
     rows.sort(key=lambda r: (not r[1].startswith("smoke"), r[1]))
-    out = _table(rows, ["code", "label", "run_id", "latest attempt", "job", "state", "detail"], max_rows=40)
+    out = _submission_note(d)
+    out += _table(rows, ["code", "label", "run_id", "latest attempt", "job", "state", "detail"], max_rows=40)
     out += _foreign(d)
     if d.get("changes_cursor"):
         out.append(
             f"changes_cursor {d['changes_cursor']} (pass as changed_since to get only runs that changed)"
         )
+    return out
+
+
+def _span(seconds: Any) -> str | None:
+    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)):
+        return None
+    s = max(0, round(seconds))
+    if s < 60:
+        return f"{s}s"
+    return f"{s // 60}m{s % 60:02d}s" if s < 3600 else f"{s // 3600}h{s % 3600 // 60:02d}m"
+
+
+_UNCERTAIN_ENDED = {
+    "bind_job": "bound to a job by a human, not matched by hpclab",
+    "abandon": "abandoned by a human, no job bound",
+    "not_submitted": "proven not submitted, sbatch refused it",
+    "unknown": "the event log does not say how it was resolved - unknown (do not report it as reconciled)",
+}
+
+
+def _uncertain_lines(a: dict[str, Any]) -> Lines:
+    """An attempt whose submission outcome was ever uncertain: a warning while it is, afterwards
+    how long it was, who resolved it (hpclab itself or a human) and the evidence. Only what the
+    controller reports: without ``uncertain_outcome`` nothing is said about who resolved it."""
+    since = a.get("uncertain_since")
+    if not since:
+        return []
+    took = _span(a.get("uncertain_s"))
+    phase = a.get("phase")
+    if phase in ("submission_uncertain", "duplicate_detected"):
+        rule = (
+            "several jobs match, do NOT resubmit; a human must pick one (hpclab resolve)"
+            if phase == "duplicate_detected"
+            else "do NOT resubmit; the controller reconciles"
+        )
+        return [f"   submission uncertain since {since}{f' ({took} so far)' if took else ''}: {rule}"]
+    head = f"   submission was uncertain from {since}" + (f" for {took}" if took else "")
+    outcome = a.get("uncertain_outcome")
+    job = (a.get("job") or {}).get("job_id")
+    if outcome == "reconciled":
+        by = str(a.get("matched_by") or "?")
+        how = "the late sbatch reply" if by == "sbatch_reply" else by.replace("+", " + ")
+        line = f"{head}: reconciled by hpclab without resubmitting (matched by {how})"
+    elif outcome in _UNCERTAIN_ENDED:
+        line = f"{head}: {_UNCERTAIN_ENDED[outcome]}"
+    else:
+        line = f"{head}; " + (f"job {job} is bound now" if job else f"phase {phase} now")
+    if outcome in ("reconciled", "bind_job") and phase == "abandoned":
+        line += "; later abandoned by a human"
+    if a.get("resolution") and (outcome == "abandon" or phase == "abandoned"):
+        line += f" ({a['resolution']})"
+    out = [line]
+    if a.get("match_evidence"):
+        out.append(f"   evidence: {a['match_evidence']}")
     return out
 
 
@@ -644,6 +707,7 @@ def _r_run_inspect(d: dict[str, Any], env: dict[str, Any], args: dict[str, Any])
             + (f"; diagnosis {a['diagnosis_code']}" if a.get("diagnosis_code") else "")
         )
         if a.get("attempt_id") != focus:
+            out += _uncertain_lines(a)  # history of every attempt, not only the one in focus
             continue
         if job.get("job_id"):
             out.append(
@@ -664,14 +728,7 @@ def _r_run_inspect(d: dict[str, Any], env: dict[str, Any], args: dict[str, Any])
             out.append(
                 "   observation gap: the job left the queue and accounting has no final record yet (not finished, not failed)"
             )
-        if a.get("uncertain_since") and a.get("phase") in ("submission_uncertain", "duplicate_detected"):
-            out.append(
-                f"   submission uncertain since {a['uncertain_since']}: do NOT resubmit; the controller reconciles"
-            )
-        elif a.get("uncertain_since"):
-            out.append(
-                f"   submission was uncertain from {a['uncertain_since']} until it was reconciled (phase {a.get('phase')})"
-            )
+        out += _uncertain_lines(a)
         bud = a.get("budget") or {}
         if bud:
             out.append(
@@ -1359,6 +1416,14 @@ def _n_runs_list(d: dict[str, Any], args: dict[str, Any]) -> Lines:
         )
     if counts.get("U"):
         out.append("U cells: submission uncertain — wait, never resubmit; the controller reconciles them")
+    uncertain = d.get("uncertain_attempt_ids") or []
+    if uncertain:
+        total = d.get("uncertain_submissions")
+        more = (total if isinstance(total, int) else len(uncertain)) - 1
+        out.append(
+            f"outcome and evidence of an uncertain submission: {call_hint('run_inspect', attempt_id=uncertain[0])}"
+            + (f" ({more} more in uncertain_attempt_ids)" if more > 0 else "")
+        )
     notes = (d.get("grid") or {}).get("notes") or []
     workflow_stopped = any(re.match(r"workflow wf_\w+: state", n) for n in notes)
     for n in notes:
@@ -2088,7 +2153,7 @@ RESOURCES: list[ResourceRoute] = [
     ResourceRoute(
         "hpclab://workflows/{workflow_id}",
         "workflow",
-        "Workflow state, dispatch state and current version (for workflow_cancel / resume), gate, breaker evidence, per-cell states, budget.",
+        "Workflow state, dispatch state and current version (for workflow_cancel / resume), gate, breaker evidence, per-cell states, budget; uncertain_submissions / reconciled / submission_note say whether a submission was ever uncertain and how each job was matched.",
         "workflow_get",
         lambda m: {"workflow_id": m["workflow_id"]},
     ),

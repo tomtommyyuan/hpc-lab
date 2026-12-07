@@ -40,7 +40,7 @@ import importlib
 import logging
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import timedelta
 from typing import Annotated, Any, Literal
 
@@ -67,7 +67,7 @@ from hpclab.services.coverage import CellStatus, cell_statuses, summarize_codes
 from hpclab.services.diagnosis import CODE_CATEGORY, normalize_error_line
 from hpclab.services.outbox import Handler, HandlerResult, OutboxItem
 from hpclab.services.recovery import recovery_plan_cells
-from hpclab.services.runs import NEW_KEY, call
+from hpclab.services.runs import NEW_KEY, call, uncertain_summary
 from hpclab.storage.db import Database, Tx, jdump, jload
 
 log = logging.getLogger("hpclab.workflows")
@@ -321,6 +321,13 @@ class WorkflowData(_Out):
     dispatch_blocked_reason: str | None = None
     counts: dict[str, int] = Field(default_factory=dict)
     codes: dict[str, int] = Field(default_factory=dict)
+    # Submissions of this workflow (smoke gate included, every page) whose sbatch outcome was ever
+    # uncertain, and how many of those hpclab itself matched to their one job: same fields as
+    # runs_list. 0 = none; None = unknown (never zero), see coverage source 'events'.
+    uncertain_submissions: int | None = None
+    reconciled: int | None = None
+    uncertain_attempt_ids: list[str] = Field(default_factory=list)  # for run_inspect; first 20
+    submission_note: str | None = None  # one line: job ids and how each was matched; None when none
     budget: WorkflowBudget | None = None
     cells: list[WorkflowCell] = Field(default_factory=list)
     grid: list[GridRow] | None = None
@@ -2108,6 +2115,14 @@ def workflow_get(
         o for o in (parse_iso(c["last_observed_at"]) for c in cells if c.get("last_observed_at")) if o
     ]
     observed_at = iso(min(observed)) if observed else None
+    # the workflow's own attempts, as _slots_used counts them: dispatched by it or adopted by a cell
+    uncertain = uncertain_summary(
+        ctx,
+        cov,
+        "(a.workflow_id = ? OR a.attempt_id IN"
+        " (SELECT attempt_id FROM workflow_cells WHERE workflow_id = ? AND attempt_id IS NOT NULL))",
+        (workflow_id, workflow_id),
+    )
     gate_reason = None
     if wf.get("gate_run_id") and wf.get("gate_state") == "pending":
         gate_cell = next((c for c in cells if c["run_id"] == wf["gate_run_id"]), None)
@@ -2137,6 +2152,7 @@ def workflow_get(
         dispatch_blocked_reason=blocked,
         counts=_counts(cells),
         codes=summarize_codes(statuses.values()),
+        **asdict(uncertain),
         budget=_budget(ctx.db, [c["attempt_id"] for c in cells if c["attempt_id"]]),
         cells=page,
         grid=_grid(all_views) if offset == 0 else None,

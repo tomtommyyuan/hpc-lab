@@ -150,7 +150,9 @@ TOOLS: list[ToolSpec] = [
             "metric='acc' puts the validated value in V cells. view='list' (default) returns one row per run "
             "incl. the smoke run, with the "
             "latest attempt (attempt_id, job_id, phase, pending reason, progress). The result carries "
-            "changes_cursor: pass it back as changed_since to get only runs that changed since."
+            "changes_cursor: pass it back as changed_since to get only runs that changed since. Both views "
+            "report submissions whose outcome was ever uncertain: uncertain_submissions, reconciled (matched "
+            "by hpclab itself; null = unknown, never 0), submission_note (job ids and how each was matched)."
         ),
         read_only=True,
         open_world=False,
@@ -180,7 +182,9 @@ TOOLS: list[ToolSpec] = [
             "`version` that run_cancel needs as expected_version. refresh=true asks for a bounded fresh "
             "observation; probe='gpu' samples nvidia-smi inside the running job (rate-limited). "
             "job_ref={cluster_id, job_id} finds the run behind a Slurm job id. Give exactly one of run_id, "
-            "attempt_id, job_ref."
+            "attempt_id, job_ref. An attempt whose submission was ever uncertain carries uncertain_outcome "
+            "(pending, reconciled by hpclab, bind_job / abandon by a human, not_submitted, unknown), "
+            "uncertain_s, matched_by and match_evidence."
         ),
         read_only=True,
         params={
@@ -569,7 +573,8 @@ code, config, Slurm job and output digests. Typical flow: cluster_inspect → ex
 validation finding) → workflow_submit (whole matrix; smoke gate first) or run_submit (one run) — confirm GPU \
 spend with the user → runs_list(view='grid') / run_inspect to watch → run_recover + run_submit for failures → \
 evaluation_collect → results_compare → evidence_export → evidence_verify(tex_paths) before submission.
-Rules: never resubmit a run whose submission is 'submission_uncertain' (U) — the controller reconciles it; \
+Rules: never resubmit a run whose submission is 'submission_uncertain' (U) — the controller reconciles it, and \
+runs_list keeps reporting it afterwards (uncertain_submissions, submission_note): say so when you summarize; \
 never cancel by guessing a job id — use run_cancel; 'unchecked' / 'unavailable' / 'stale' are not success; \
 report missing or failed seeds, never drop them; numbers for papers come from evidence bundles, not from logs. \
 Mutations take an idempotency_key: reuse it when retrying the same request. Jobs take minutes to days: after \

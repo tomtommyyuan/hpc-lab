@@ -26,6 +26,11 @@ description: Give a PI or student an honest overview of GPU usage and experiment
 * Experiments: resource `hpclab://experiments` (newest first); per experiment
   `runs_list(experiment_id=..., view="grid")`: cells valid / running / failed / missing (`E` = completed,
   evaluation pending — not a failure; `C!` = completed with invalid outputs or evaluation).
+* Lost `sbatch` replies: the same result carries `uncertain_submissions`, `reconciled` (how many hpclab
+  matched to their job itself, without resubmitting; `null` = unknown, not zero) and `submission_note`,
+  one line naming the jobs and how each was matched ("job 1000 from receipt + sacct after 3s"), by
+  hpclab or by a human. Report that line when you summarize a sweep; say "none" only when
+  `uncertain_submissions` is 0.
 * `hpclab digest --since 7d [--account <acct>] [--cluster <id>]` (CLI) renders a Markdown weekly summary
   from the ledger: finished and failed runs with causes, settled GPU-hours, new evidence bundles,
   attempts needing a human decision, long-pending jobs with decoded reasons.

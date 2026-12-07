@@ -270,6 +270,11 @@ Details that matter:
   is `blocked` and the claim and budget stay held. A human decides with
   `hpclab resolve <attempt> --bind-job <id>` (requires a live identity match) or `--abandon`
   (the reservation stays as *unknown*, never released to zero).
+* A reconciled attempt looks like any other afterwards, so the history is reported separately.
+  `runs_list` and `workflow_get` carry `uncertain_submissions`, `reconciled` (how many of them
+  hpclab matched itself; `null` when the event log cannot say, never 0) and a one-line
+  `submission_note` that names each job and how it was matched. `run_inspect` gives the outcome,
+  the duration and the evidence for each attempt.
 * A second job with the same token (e.g. someone re-ran `job.sbatch` by hand) is
   `duplicate_detected`; nothing is cancelled automatically. The wrapper also refuses to run in an
   attempt directory another job already owns (exit 95, `HPCLAB_DUPLICATE_JOB:<job id>`).

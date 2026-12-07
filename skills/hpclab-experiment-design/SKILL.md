@@ -117,7 +117,9 @@ evaluation pending — not a failure, normally `V` within seconds, `F` failed, `
 or evaluation are invalid, `U` submission uncertain, `X` cancelled, rejected or abandoned (incl. cells a
 cancelled workflow never dispatched), `?` stale) and notes when a
 smoke gate or a stopped workflow holds `P` cells back. `runs_list(experiment_id=...)` (list view) also
-shows the smoke run. Jobs take minutes to days: check back when the user asks or at a sensible
+shows the smoke run. Both views keep saying when a submission was ever uncertain (`submission_note`:
+which job, matched how, by hpclab or a human; a lost `sbatch` reply that hpclab reconciled is not "no
+uncertain submissions") — carry that line into your summary of the sweep. Jobs take minutes to days: check back when the user asks or at a sensible
 interval, not in a tight loop — the controller already polls Slurm on a shared, rate-limited schedule.
 Hand failures to the **hpclab-run-doctor** skill and results to **hpclab-paper-evidence**.
 

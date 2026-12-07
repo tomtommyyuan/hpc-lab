@@ -15,10 +15,12 @@ from __future__ import annotations
 import json
 import logging
 import re
+import sqlite3
 import threading
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from datetime import timedelta
+from dataclasses import asdict, dataclass
+from datetime import datetime, timedelta
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -59,14 +61,20 @@ __all__ = [
     "OperationData",
     "RunInspectData",
     "RunsListData",
+    "UncertainSummary",
     "call",
     "diagnose_attempt",
     "operation_get",
     "run_inspect",
     "runs_list",
+    "uncertain_summary",
 ]
 
 Scalar = str | int | float | bool | None
+# How an uncertain submission ended: pending = still uncertain; reconciled = hpclab itself matched
+# the one job; bind_job / abandon = a human decided (attempt_resolve); not_submitted = sbatch proved
+# to have refused; unknown = the event log does not say (never read as reconciled, never as zero).
+UncertainOutcome = Literal["pending", "reconciled", "bind_job", "abandon", "not_submitted", "unknown"]
 
 GRID_MAX_BYTES = 48 * 1024  # grid header + rows per page stay well under the 64 KiB response bound
 LIST_MAX_BYTES = 48 * 1024  # list rows per page, same bound
@@ -77,6 +85,9 @@ MAX_COUNT_RUNS = 5000
 COUNT_BATCH_RUNS = 200  # runs_list counts: runs whose statuses (and attempt rows) are held at once
 MAX_ATTEMPTS_SHOWN = 20
 MAX_TEXT = 300
+MAX_UNCERTAIN_SCAN = 500  # uncertain submissions whose history one call reads
+MAX_UNCERTAIN_NAMED = 3  # jobs / runs named per outcome in the one-line note
+MAX_UNCERTAIN_IDS = 20  # attempt ids returned for run_inspect
 GPU_PROBE_INTERVAL_S = 600.0
 HEALTH_STALE_S = 3 * LIVE_VIEW_TTL_S  # cached health older than this is not shown as current
 FOREIGN_STALE_S = 600.0
@@ -215,6 +226,13 @@ class RunsListData(_M):
     total: int
     counts: dict[str, int]
     foreign_jobs: list[ForeignJobs] = Field(default_factory=list)
+    # Submissions in scope (every attempt of its runs, the smoke run included) whose sbatch outcome
+    # was ever uncertain, and how many of those hpclab itself matched to their one Slurm job.
+    # 0 = none; None = unknown (never zero): the note and coverage source 'events' say why.
+    uncertain_submissions: int | None = None
+    reconciled: int | None = None
+    uncertain_attempt_ids: list[str] = Field(default_factory=list)  # for run_inspect; first 20
+    submission_note: str | None = None  # one line: job ids and how each was matched; None when none
     changes_cursor: str | None = None
     coverage: Coverage
     observed_at: str | None = None
@@ -523,12 +541,15 @@ def runs_list(
             f"{stale_rows} run(s) show '?': their last observation is older than the freshness bound"
         )
     warnings.extend(_auth_notes(ctx, where, params))
+    # the whole scope, like `counts`: a page or a changed_since listing does not hide history
+    uncertain = uncertain_summary(ctx, cov, " AND ".join(where), params)
     return RunsListData(
         view="list",
         runs=out_rows,
         total=total,
         counts=counts,
         foreign_jobs=_foreign(ctx, clusters),
+        **asdict(uncertain),
         changes_cursor=changes_cursor,
         coverage=cov,
         observed_at=observed_at,
@@ -772,6 +793,8 @@ def _grid(
     cov = Coverage()
     cov.add("ledger", "ok", iso(ctx.clock.now()))
     observed_at = _squeue_coverage(ctx, cov, clusters, active)
+    # every run of the scope, not only the main runs the grid shows: a smoke run's lost reply counts
+    uncertain = uncertain_summary(ctx, cov, " AND ".join(where), params)
     return RunsListData(
         view="grid",
         grid=GridData(
@@ -788,6 +811,7 @@ def _grid(
         total=len(runs),
         counts=summarize_codes(statuses.values()),
         foreign_jobs=_foreign(ctx, clusters),
+        **asdict(uncertain),
         coverage=cov,
         observed_at=observed_at,
         next_cursor=next_cursor,
@@ -919,6 +943,277 @@ def _grid_cell(run_ids: list[str], statuses: Mapping[str, CellStatus], metric: s
 
 
 # ---------------------------------------------------------------------------
+# Uncertain submissions: what runs_list, run_inspect and workflow_get say about them
+# ---------------------------------------------------------------------------
+
+_UNRESOLVED_PHASES = (AttemptPhase.SUBMISSION_UNCERTAIN.value, AttemptPhase.DUPLICATE_DETECTED.value)
+# An attempt leaves the uncertain phases in exactly three ways (domain.states), each with its own
+# event; the first one recorded for it says who resolved the submission and on what evidence.
+# ``attempts.resolution`` cannot: a later confirm_ended / abandon overwrites it.
+_RESOLVING_EVENTS = ("attempt.job_identified", "attempt.rejected", "attempt.abandoned")
+# In this order: the note leads with what still needs a decision and ends with what hpclab settled.
+_OUTCOME_TEXT: dict[UncertainOutcome, str] = {
+    "pending": "still uncertain, do NOT resubmit",
+    "unknown": "no longer uncertain, but the event log does not say how it was resolved - unknown",
+    "bind_job": "bound to a job by a human",
+    "abandon": "abandoned by a human, no job bound",
+    "not_submitted": "proven not submitted, sbatch refused it",
+    "reconciled": "reconciled by hpclab without resubmitting",
+}
+_EVIDENCE_SOURCES = ("receipt", "squeue", "sacct")
+
+
+@dataclass(frozen=True)
+class _Uncertain:
+    """One attempt whose submission outcome was uncertain, and how that ended."""
+
+    attempt_id: str
+    label: str
+    phase: str
+    job_id: str | None
+    outcome: UncertainOutcome
+    seconds: float | None  # uncertain for this long (so far, while pending)
+    matched_by: str | None = None
+    evidence: str | None = None
+
+
+@dataclass(frozen=True)
+class UncertainSummary:
+    """The flat fields ``RunsListData`` and ``WorkflowData`` share (same names, same meaning)."""
+
+    uncertain_submissions: int
+    reconciled: int | None
+    uncertain_attempt_ids: list[str]
+    submission_note: str | None
+
+
+def _when(value: Any) -> datetime | None:
+    try:
+        return parse_iso(value) if isinstance(value, str) else None
+    except ValueError:
+        return None
+
+
+def _span(seconds: float) -> str:
+    s = max(0, round(seconds))
+    if s < 60:
+        return f"{s}s"
+    if s < 3600:
+        return f"{s // 60}m{s % 60:02d}s"
+    return f"{s // 3600}h{s % 3600 // 60:02d}m"
+
+
+def _match_evidence(job_id: Any, source: str, evidence: Mapping[str, Any]) -> str:
+    """One line from the payload ``submission._bind_job`` recorded when the job was bound."""
+    head = f"job {job_id}: "
+    if source == "human":
+        text = "bound by a human (hpclab resolve --bind-job)"
+        if evidence.get("reason"):
+            text += f": {_clip(str(evidence['reason']), 200)}"
+        if evidence.get("observed_state"):
+            text += f"; the live check saw the job {evidence['observed_state']}"
+        return head + text
+    if source == "sbatch_reply":
+        return head + "sbatch's own reply arrived after the attempt had been marked uncertain"
+    job = evidence.get("job")
+    job = job if isinstance(job, dict) else {}
+    facts = [
+        f"{word} {_clip(str(job[key]), 80)}"
+        for word, key in (("name", "name"), ("owner", "user"), ("submitted", "submit_time"))
+        if job.get(key)
+    ]
+    if job.get("state"):
+        facts.append(f"{job['state']} in {job.get('source') or source.rpartition('+')[2]}")
+    text = head + "the only job found carrying this attempt's token"
+    if facts:
+        text += f" ({', '.join(facts)})"
+    if job.get("from_receipt"):
+        text += "; named by the on-cluster receipt"
+    sources = evidence.get("sources")
+    if isinstance(sources, dict) and sources:
+        names = [n for n in _EVIDENCE_SOURCES if n in sources] + sorted(set(sources) - set(_EVIDENCE_SOURCES))
+        text += "; sources: " + ", ".join(f"{n} {sources[n]}" for n in names)
+    return str(_clip(text, 600))
+
+
+def _classify(a: Mapping[str, Any], label: str, event: Row | None, now: datetime) -> _Uncertain:
+    """``event``: the attempt's first resolving event (None: none readable)."""
+    since = _when(a["uncertain_since"])
+
+    def took(until: datetime | None) -> float | None:
+        if since is None or until is None:
+            return None
+        return round(max(0.0, (until - since).total_seconds()), 3)
+
+    def item(outcome: UncertainOutcome, seconds: float | None, **how: str | None) -> _Uncertain:
+        return _Uncertain(
+            attempt_id=a["attempt_id"],
+            label=_clip_label(label, 60),
+            phase=a["phase"],
+            job_id=a["job_id"],
+            outcome=outcome,
+            seconds=seconds,
+            **how,
+        )
+
+    if a["phase"] in _UNRESOLVED_PHASES:
+        return item("pending", took(now))
+    payload: Any = None
+    if event is not None:
+        try:
+            payload = jload(event["payload_json"], None)
+        except ValueError:
+            payload = None
+    if event is None or not isinstance(payload, dict):
+        return item("unknown", took(_when(a["identified_at"])))
+    seconds = took(_when(event["recorded_at"]))
+    if event["event_type"] == "attempt.rejected":
+        return item("not_submitted", seconds)
+    if event["event_type"] == "attempt.abandoned":
+        return item("abandon", seconds)
+    source = str(payload.get("source") or "")
+    evidence = payload.get("evidence")
+    evidence = evidence if isinstance(evidence, dict) else {}
+    text = _match_evidence(a["job_id"] or payload.get("job_id"), source, evidence)
+    if source == "human":
+        return item("bind_job", seconds, matched_by="human", evidence=text)
+    if source == "sbatch_reply":
+        return item("reconciled", seconds, matched_by=source, evidence=text)
+    if source.startswith("reconcile:"):
+        return item("reconciled", seconds, matched_by=source.removeprefix("reconcile:"), evidence=text)
+    return item("unknown", seconds)
+
+
+def _uncertain_items(
+    ctx: ServiceContext, rows: Sequence[Mapping[str, Any]], cov: Coverage, *, label: str | None = None
+) -> list[_Uncertain]:
+    """Classify attempts whose ``uncertain_since`` is set (rows carry ``label`` unless given).
+    Whether an attempt is still uncertain is the row's own phase; who resolved it is only in the
+    event log. What the log cannot answer is 'unknown' and makes coverage incomplete (source
+    'events'): unknown is not zero."""
+    resolved = [r["attempt_id"] for r in rows if r["phase"] not in _UNRESOLVED_PHASES]
+    first: dict[str, Row] = {}
+    error: str | None = None
+    try:
+        for i in range(0, len(resolved), 500):
+            chunk = resolved[i : i + 500]
+            for e in ctx.db.all(
+                "SELECT entity_id, event_type, payload_json, recorded_at FROM events"
+                f" WHERE entity_type = 'attempt' AND entity_id IN ({','.join('?' for _ in chunk)})"
+                f" AND event_type IN ({','.join('?' for _ in _RESOLVING_EVENTS)}) ORDER BY seq",
+                [*chunk, *_RESOLVING_EVENTS],
+            ):
+                first.setdefault(e["entity_id"], e)
+    except sqlite3.Error as exc:
+        first, error = {}, str(exc)
+    now = ctx.clock.now()
+    items = [
+        _classify(r, r["label"] if label is None else label, first.get(r["attempt_id"]), now) for r in rows
+    ]
+    unknown = sum(1 for u in items if u.outcome == "unknown")
+    if error is not None:
+        detail = f"the event log could not be read ({error}): how {unknown} uncertain submission(s) ended is unknown"
+        cov.add("events", "unavailable", None, _clip(detail))
+    elif unknown:
+        cov.add(
+            "events",
+            "partial",
+            None,
+            f"{unknown} uncertain submission(s) left the uncertain phase without a readable resolving event",
+        )
+    return items
+
+
+def _uncertain_item(u: _Uncertain) -> str:
+    run = f"run {u.label}"
+    if u.outcome == "pending":
+        text = run + (f", for {_span(u.seconds)}" if u.seconds is not None else "")
+        if u.phase == AttemptPhase.DUPLICATE_DETECTED.value:
+            text += ", several jobs match: a human must pick one"
+        return text
+    if u.outcome in ("abandon", "not_submitted") or not u.job_id:
+        return run
+    text = f"job {u.job_id}"
+    if u.outcome == "reconciled":
+        how = (
+            "the late sbatch reply"
+            if u.matched_by == "sbatch_reply"
+            else (u.matched_by or "").replace("+", " + ")
+        )
+        text += f" from {how}" + (f" after {_span(u.seconds)}" if u.seconds is not None else "")
+    text += f", {run}"
+    if u.phase == AttemptPhase.ABANDONED.value:
+        text += ", later abandoned by a human"  # the job stays bound: only a human abandons
+    return text
+
+
+def _uncertain_note(items: Sequence[_Uncertain]) -> str:
+    """One line naming the jobs and how each was matched (``items`` in outcome order)."""
+
+    def named(group: Sequence[_Uncertain]) -> str:
+        more = len(group) - MAX_UNCERTAIN_NAMED
+        return "; ".join(_uncertain_item(u) for u in group[:MAX_UNCERTAIN_NAMED]) + (
+            f", +{more} more" if more > 0 else ""
+        )
+
+    n = len(items)
+    head = f"{n} submission{' was' if n == 1 else 's were'} uncertain"
+    if all(u.outcome == "reconciled" for u in items):
+        return f"{head} and {_OUTCOME_TEXT['reconciled']} ({named(items)})"
+    groups = {o: [u for u in items if u.outcome == o] for o in _OUTCOME_TEXT}
+    return f"{head}: " + "; ".join(
+        f"{len(g)} {_OUTCOME_TEXT[o]} ({named(g)})" for o, g in groups.items() if g
+    )
+
+
+def uncertain_summary(
+    ctx: ServiceContext, cov: Coverage, cond: str, params: Sequence[Any]
+) -> UncertainSummary:
+    """Submissions whose sbatch outcome was ever uncertain among the attempts matching ``cond`` (a
+    condition over ``attempts a JOIN runs r``; '' is the whole ledger): how many, how many of
+    them hpclab reconciled itself, and one line naming the jobs and how each was matched.
+
+    ``attempts.uncertain_since`` is written once and kept, so the count is exact. Who resolved a
+    submission is in the event log; when that cannot say, ``reconciled`` is None and ``cov`` gets
+    an incomplete 'events' source."""
+    pending = ",".join(f"'{p}'" for p in _UNRESOLVED_PHASES)
+    scope = "FROM attempts a JOIN runs r ON r.run_id = a.run_id WHERE a.uncertain_since IS NOT NULL" + (
+        f" AND {cond}" if cond else ""
+    )
+    rows = ctx.db.all(
+        f"SELECT a.attempt_id, a.phase, a.job_id, a.uncertain_since, a.identified_at, r.label {scope}"
+        f" ORDER BY a.phase IN ({pending}) DESC, a.uncertain_since, a.attempt_id LIMIT ?",
+        [*params, MAX_UNCERTAIN_SCAN + 1],
+    )
+    if not rows:
+        return UncertainSummary(0, 0, [], None)
+    if len(rows) > MAX_UNCERTAIN_SCAN:
+        count = ctx.db.one(f"SELECT COUNT(*) AS n, SUM(a.phase IN ({pending})) AS pending {scope}", params)
+        n = int(count["n"]) if count else len(rows)
+        open_ = int(count["pending"] or 0) if count else 0
+        why = f"more than the {MAX_UNCERTAIN_SCAN} one call classifies"
+        cov.add("events", "partial", None, f"{n} uncertain submissions in scope, {why}")
+        still = f": {open_} {_OUTCOME_TEXT['pending']}; how the others ended" if open_ else "; how they ended"
+        return UncertainSummary(
+            n,
+            None,
+            [r["attempt_id"] for r in rows[:MAX_UNCERTAIN_IDS]],
+            f"{n} submissions were uncertain{still} was not read ({why}) - unknown, not zero: "
+            "narrow the scope, or run_inspect the attempts",
+        )
+    items = _uncertain_items(ctx, rows, cov)
+    order = list(_OUTCOME_TEXT)
+    items.sort(key=lambda u: order.index(u.outcome))  # stable: oldest first within an outcome
+    unknown = any(u.outcome == "unknown" for u in items)
+    return UncertainSummary(
+        len(items),
+        None if unknown else sum(1 for u in items if u.outcome == "reconciled"),
+        [u.attempt_id for u in items[:MAX_UNCERTAIN_IDS]],
+        _uncertain_note(items),
+    )
+
+
+# ---------------------------------------------------------------------------
 # run_inspect
 # ---------------------------------------------------------------------------
 
@@ -986,6 +1281,11 @@ class AttemptView(_M):
     exec_plan_hash: str
     created_reason: str | None
     resolution: str | None
+    # Set only when the submission outcome was ever uncertain (uncertain_since is kept afterwards):
+    uncertain_outcome: UncertainOutcome | None = None
+    uncertain_s: float | None = None  # seconds it was uncertain (so far, while pending)
+    matched_by: str | None = None  # receipt+squeue | receipt+sacct | squeue | sacct | sbatch_reply | human
+    match_evidence: str | None = None  # one line: the matched job's fields, each source's status
     budget: BudgetView | None
     diagnosis_code: str | None
 
@@ -1271,7 +1571,11 @@ def run_inspect(
     elif probe == "gpu":
         gpu = GpuProbeView(status="not_running", detail="the run has no attempt")
     evaluations = _evaluations(ctx, rid)
-    views = [_attempt_view(ctx, a) for a in attempts]
+    uncertain = {
+        u.attempt_id: u
+        for u in _uncertain_items(ctx, [a for a in attempts if a["uncertain_since"]], cov, label=run["label"])
+    }
+    views = [_attempt_view(ctx, a, uncertain.get(a["attempt_id"])) for a in attempts]
     data = RunInspectData(
         run=_run_summary(run, status),
         spec=_spec_summary(run),
@@ -1388,7 +1692,7 @@ def _refs(ctx: ServiceContext, run: Row, focus: Row | None) -> Refs:
     )
 
 
-def _attempt_view(ctx: ServiceContext, a: Row) -> AttemptView:
+def _attempt_view(ctx: ServiceContext, a: Row, uncertain: _Uncertain | None = None) -> AttemptView:
     segs = ctx.db.all(
         "SELECT * FROM attempt_segments WHERE attempt_id=? ORDER BY segment LIMIT 50", (a["attempt_id"],)
     )
@@ -1449,6 +1753,10 @@ def _attempt_view(ctx: ServiceContext, a: Row) -> AttemptView:
         exec_plan_hash=a["exec_plan_hash"],
         created_reason=plan.get("created_reason"),
         resolution=_clip(a.get("resolution")),
+        uncertain_outcome=uncertain.outcome if uncertain else None,
+        uncertain_s=uncertain.seconds if uncertain else None,
+        matched_by=uncertain.matched_by if uncertain else None,
+        match_evidence=uncertain.evidence if uncertain else None,
         budget=BudgetView(
             reserved=b["reserved"],
             estimated_consumed=b["estimated_consumed"],
