@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import time
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 
-from hpclab.services.usage import usage_report
+from hpclab.domain.clock import FakeClock, iso
+from hpclab.services.usage import FINALIZE_MARGIN_S, floor_day, usage_report
 from hpclab.testing.simctx import sim_context
 
 pytestmark = pytest.mark.sim
@@ -68,17 +70,27 @@ def test_private_data_jobs_hides_others_and_drops_the_account_total(tmp_path: Pa
 
 
 def test_second_call_reads_only_the_live_tail(tmp_path: Path) -> None:
-    with sim_context(tmp_path) as env:
-        now = time.time()
-        for days_ago, user in ((2, None), (3, "bob")):  # another user visible: an account total
-            start = now - days_ago * 24 * H
+    # Frozen, so both reports see the same "now". It has to be the real time: the adapter gives
+    # sacct windows relative to now (--starttime=now-<seconds>) and the simulator's sacct
+    # resolves them against the wall clock.
+    clock = FakeClock(datetime.now(UTC))
+    # usage_report caches whole UTC days that ended more than FINALIZE_MARGIN_S ago; everything
+    # after the last such midnight is the live tail. The window is anchored on that midnight, not
+    # on "now", so it holds four cacheable days at any time of day (since="4d" holds only three
+    # between 00:00 and 01:00 UTC).
+    tail_start = floor_day(clock.now() - timedelta(seconds=FINALIZE_MARGIN_S))
+    since = (tail_start - timedelta(days=4)).date().isoformat()
+    with sim_context(tmp_path, clock=clock) as env:
+        for days_before, user in ((2, None), (3, "bob")):  # another user visible: an account total
+            start = (tail_start - timedelta(days=days_before)).timestamp() + H  # 01:00-03:00 UTC
             env.sim.inject_job(
                 user=user, submit_time=start - 60, start_time=start, end_time=start + 2 * H, gpus=2
             )
-        first = usage_report(env.ctx, cluster_id="sim", scope="account", since="4d")
+        first = usage_report(env.ctx, cluster_id="sim", scope="account", since=since)
         assert first.details.sacct_calls == 2 and first.details.cached_days == 0
-        second = usage_report(env.ctx, cluster_id="sim", scope="account", since="4d")
-        assert second.details.sacct_calls == 1 and second.details.cached_days >= 4
-        assert len(second.details.queried_windows) == 1  # 0 sacct calls for finalized days
+        second = usage_report(env.ctx, cluster_id="sim", scope="account", since=since)
+        assert second.details.sacct_calls == 1 and second.details.cached_days == 4
+        # 0 sacct calls for finalized days: the one window read again is the live tail
+        assert second.details.queried_windows == [f"{iso(tail_start)}..{iso(clock.now())}"]
         assert second.totals["account"].gpu_hours == pytest.approx(first.totals["account"].gpu_hours)
         assert second.totals["account"].gpu_hours == pytest.approx(8.0, abs=0.01)
