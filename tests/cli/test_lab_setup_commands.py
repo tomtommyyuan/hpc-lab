@@ -551,6 +551,39 @@ def test_onboard_reports_failure_with_diagnosis(cli: Cli) -> None:
     assert "FAIL: the smoke job ended NODE_FAIL" in r.stdout and "Node failure" in r.stdout
 
 
+def test_onboard_rejected_submission_says_why_and_how_to_fix(cli: Cli) -> None:
+    """Real-cluster trial: sbatch refused the smoke job (the site requires --account). The report names
+    the refusal and the fix instead of 'ended UNKNOWN / app unknown / results unchecked'."""
+    _onboard_client(cli)
+    staging = env("run_inspect.pending")
+    staging["data"]["attempts"][0].update(phase="staging", scheduler_state="UNKNOWN")
+    rejected = env("run_inspect.failed")
+    rejected["data"]["attempts"][0].update(
+        phase="submission_rejected",
+        scheduler_state="UNKNOWN",
+        app_state="unknown",
+        result_state="unchecked",
+        reason="invalid_account: sbatch refused the job: sbatch: error: Batch job submission failed: "
+        "Invalid account or account/partition combination specified",
+    )
+    rejected["data"]["diagnosis"] = None
+    cli.client.responses["run_inspect"] = [staging, rejected]
+    r = cli.run("onboard", "sim", "--yes")
+    text = " ".join(r.stdout.split())
+    assert r.exit_code == 1
+    assert "FAIL: Slurm refused the smoke job: invalid_account" in text
+    assert "--account <account>" in text and "ended UNKNOWN" not in text
+
+
+def test_onboard_status_line_omits_a_missing_pending_reason_code() -> None:
+    data = {
+        "focus_attempt_id": "a1",
+        "attempts": [{"attempt_id": "a1", "phase": "observing", "scheduler_state": "PENDING"}],
+        "pending": {"reason_code": None, "explanation": "The scheduler has not evaluated the job yet."},
+    }
+    assert commands._attempt_line(data) == "observing PENDING (The scheduler has not evaluated the job yet.)"
+
+
 def test_onboard_needs_confirmation_and_stops_on_failed_inspection(cli: Cli) -> None:
     _onboard_client(cli)
     r = cli.run("onboard", "sim")
