@@ -23,6 +23,23 @@ compatibility).
 - **Shell fallback on uutils coreutils.** On a login node without Python, `mkdir -p` over an
   existing file surfaced as a generic I/O error where coreutils is uutils (Ubuntu 25.10 and
   later), because its message reads "Already exists". It is a `FileExistsError` again.
+- **Onboarding on preemptible partitions.** `hpclab onboard` was refused on preemptible
+  partitions, often the only ones a new user can reach. The smoke job keeps no state, so it is
+  declared resumable.
+- **`sbatch --test-only` refusals on Slurm 25.11.** A refusal worded `allocation failure:
+  <reason>` was filed as "could not be evaluated", and the real submission failed later. It is
+  read as a rejection, with the site plugin's hint next to Slurm's reason.
+- **Onboarding refusals.** A refused smoke job was reported as "ended UNKNOWN". `onboard` prints
+  sbatch's reason and, for account, QoS, partition and GRES refusals, the command that fixes it.
+  A pending job without a reason code no longer shows `None:`.
+- **Idle GPU count.** `cluster inspect` summed idle GPUs over partitions and counted a node once
+  for each partition it belongs to. It counts each node once.
+- **`grid --watch` during validation.** The watch quit 60 s after the last job ended, before
+  accounting had caught up on a real cluster. It waits up to 300 s while outputs are validated.
+- **Requested checkpoints.** A job stopped by hpclab's own checkpoint request was diagnosed as a
+  walltime stop. It is reported as stopped on request, and the suggestion is to resume.
+- **GPU type names.** `titanx` did not match "NVIDIA GeForce GTX TITAN X", so a correct job was
+  flagged as environment drift. Names are compared without spaces and punctuation.
 
 ## 0.1.0 - 2026-09-28
 
