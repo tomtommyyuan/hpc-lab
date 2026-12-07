@@ -118,14 +118,16 @@ def test_grid_watch_polls_until_every_cell_is_terminal(cli: Cli) -> None:
     assert "not evaluated" not in r.stderr
 
 
-def test_grid_watch_gives_evaluation_60s_then_stops_with_a_collect_hint(cli: Cli) -> None:
-    """Only E cells left (completed, evaluation pending): auto-evaluation normally follows within
-    seconds; if it does not, stop after ~60 s and say how to evaluate them."""
+def test_grid_watch_gives_evaluation_the_validation_grace_then_stops_with_a_collect_hint(cli: Cli) -> None:
+    """Only E cells left (completed, evaluation pending): on the simulator auto-evaluation follows
+    within seconds, but on a real cluster finalize may first wait minutes for accounting (about
+    3 min in one trial). Wait the validation grace (300 s) after the last change, then say how to
+    evaluate."""
     cli.client.responses["runs_list"] = env("runs_list.grid_done")
     cli.client.responses["workflow_get"] = env("workflow_get.done")
     r = cli.run("grid", WF, "--watch", "--interval", "5")
     assert r.exit_code == 0, r.text
-    assert sum(cli.sleeps) == 60.0
+    assert sum(cli.sleeps) == 300.0
     assert f"1 cell(s) completed but not evaluated: run hpclab collect {WF}" in r.stderr
     assert "timed out" not in r.stderr
 
@@ -288,8 +290,9 @@ def test_grid_watch_experiment_keeps_going_while_the_smoke_run_runs(cli: Cli) ->
 
 def test_grid_watch_smoke_outputs_never_validated_stops_after_the_grace(cli: Cli) -> None:
     """A gating workflow whose smoke run completed but whose outputs are still being checked (E):
-    the main cells wait for it. If that does not change within ~60 s, stop and say where to look
-    instead of watching forever."""
+    the main cells wait for it. If that does not change within the validation grace (300 s: on
+    a real cluster finalize waited ~3 min for accounting and a 60 s grace quit before the gate
+    opened), stop and say where to look instead of watching forever."""
     g = _main_cells_waiting_for_smoke("E", "completed; outputs being checked (result_state=pending)")
     wf = env("workflow_get.running")
     wf["data"].update(state="gating")
@@ -297,7 +300,7 @@ def test_grid_watch_smoke_outputs_never_validated_stops_after_the_grace(cli: Cli
     cli.client.responses["workflow_get"] = wf
     r = cli.run("grid", WF, "--watch", "--interval", "5", "--timeout", "600")
     assert r.exit_code == 0, r.text
-    assert sum(cli.sleeps) == 60.0
+    assert sum(cli.sleeps) == 300.0
     assert "timed out" not in r.stderr
     assert "smoke run" in r.stderr and "hpclab inspect run_01M3K9Q1CC6RNE08MM569NQ4SM" in r.stderr
 

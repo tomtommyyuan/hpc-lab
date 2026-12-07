@@ -1022,6 +1022,11 @@ def _grid_params(
 #: seconds), a smoke run whose outputs are being checked and, for an experiment grid, P cells
 #: some workflow might still dispatch.
 _SETTLE_GRACE_S = 60.0
+#: The grace while completed jobs (E cells, a gating smoke run) are still being validated. On a
+#: real cluster finalize may wait for accounting (the profile's accounting_lag_s, 120 s by
+#: default, plus 60 s and the sacct interval): on a real cluster a 60 s grace ended the watch
+#: minutes before the smoke gate opened and dispatched the matrix.
+_VALIDATION_GRACE_S = 300.0
 _WF_OPEN_STATES = frozenset({"gating", "dispatching", "draining"})
 # the service's note on a smoke run that has not passed: "smoke run <label> (<run id>): <code> ..."
 _SMOKE_NOTE_RE = re.compile(r"smoke run .*?\((run_\w+)\): (\S+)")
@@ -1041,6 +1046,7 @@ class _GridWatch:
     undispatched: int = 0
     dispatch_blocked: bool = False
     smoke_checking: tuple[str, ...] = ()  # smoke runs completed, outputs not validated yet (E)
+    validating: bool = False  # settling because outputs are still being validated (longer grace)
     key: tuple[Any, ...] = ()  # what changes when the grid progresses (restarts the grace)
 
 
@@ -1145,6 +1151,7 @@ def _grid_watch_state(env: dict[str, Any], wf: dict[str, Any] | None) -> _GridWa
         undispatched=undispatched,
         dispatch_blocked=bool(undispatched and blocked),
         smoke_checking=checking,
+        validating=waiting,
         key=key,
     )
 
@@ -1232,7 +1239,7 @@ def grid(
         if settle_since is None or st.key != settle_key:  # the grace counts from the last change
             settle_since = _now()
             settle_key = st.key
-        if _now() - settle_since < _SETTLE_GRACE_S:
+        if _now() - settle_since < (_VALIDATION_GRACE_S if st.validating else _SETTLE_GRACE_S):
             return None
         return replace(st, done=True, reason=st.reason or "nothing is queued or running any more")
 
