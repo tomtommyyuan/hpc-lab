@@ -16,7 +16,10 @@ environment, and records the terminal state:
   the old submit time) is recorded for ``sacct --duplicates``, and it goes back to PENDING with
   ``restart_count + 1`` and a new submit time (now; one second after the old one when that is
   the same second, so accounting keeps separate records). A ``--no-requeue`` job ends
-  PREEMPTED / NODE_FAIL.
+  PREEMPTED / NODE_FAIL. A fate strikes ``fate_delay_s`` after the job starts, or as its batch
+  script exits when that comes first: the job that consumed the fault never just completes
+  (only a cancel or the time limit can end it first), however fast its script runs. A scenario
+  that needs the job killed mid-run has to make the script outlast ``fate_delay_s``.
 * jobs on GPU nodes find the fake ``nvidia-smi`` (``<sim_root>/gpu-bin``) first on their PATH
 """
 
@@ -376,6 +379,11 @@ class JobRunner:
                 f"slurmstepd: error: *** JOB {job.job_id} ON {node} CANCELLED AT {format_datetime_local(time.time())} ***",
             )
             return self._cancelled(final)
+        if job.fate:
+            # The script ended before fate_delay_s was over. The fate strikes all the same (as
+            # when a node dies before slurmd has reported the job done): the job that consumed
+            # the fault must not complete just because this machine ran its script quickly.
+            return self._apply_fate(job, proc, fe, node, time.time())
         if rc == 0:
             return Outcome("COMPLETED", batch_exit_code=0, batch_signal=0)
         if rc > 0:
