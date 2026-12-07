@@ -62,8 +62,10 @@ uv run python scripts/gen_docs.py          # after changing a tool, a parameter 
 - **Schema changes are new migration files**, never edits to `storage/schema.sql`.
 - **Run the whole flow.** After a module passes its own tests, run `uv run hpclab demo --fast`.
   Every module's tests have been green while the comparison table was wrong.
-- **Check that new test data is tracked.** `.gitignore` ignores `*.log`, `*.db` and `evidence/`.
-  After adding fixtures, `git status --short --ignored tests` must not list them.
+- **Check that new test data is tracked.** `.gitignore` ignores `*.log`, `*.db` and `evidence/`,
+  and those rules once kept 32 fixtures and 106 tests out of the repository. After adding
+  fixtures, `git status --short --ignored tests` must not list them. `tests/docs/test_repo_root.py`
+  fails if it does.
 
 ## Pull requests
 
