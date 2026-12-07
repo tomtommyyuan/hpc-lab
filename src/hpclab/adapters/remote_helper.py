@@ -375,6 +375,7 @@ _MESSAGE_ERRNO = (
     ("permission denied", errno.EACCES),
     ("read-only file system", errno.EROFS),
     ("file exists", errno.EEXIST),
+    ("already exists", errno.EEXIST),  # uutils coreutils (Ubuntu 25.10 and later): "mkdir: Already exists"
     ("not a directory", errno.ENOTDIR),
     ("is a directory", errno.EISDIR),
     ("no space left", errno.ENOSPC),
