@@ -17,6 +17,7 @@ from hpclab.adapters.base import (
     CommandFailed,
     CommandResult,
     ConnectionLost,
+    PartitionInfo,
     TransportTimeout,
 )
 from hpclab.adapters.slurm import SlurmScheduler
@@ -175,6 +176,28 @@ def test_hidden_qos_limits_are_unavailable_never_zero(env: Env) -> None:
     assert check.status == "warn" and "qos_limits_unavailable" in codes(check)
     assert check.data["qos"] is None  # unknown, not "no limits"
     assert "0" not in str(check.data["qos"])
+
+
+def test_capacity_counts_a_node_shared_by_partitions_once(env: Env) -> None:
+    """Real-cluster trial: 274 nodes in 79 partitions. Summing partitions reported 1286 idle GPUs where
+    the nodes held 660; the cluster-wide total de-duplicates by node."""
+    shared = {"gpu-1": 4, "gpu-2": 8}
+    gpus = {"v100": {"total": 16, "used": 4, "free": 12, "unavailable": 0}}
+    env.sched.parts = [
+        PartitionInfo(
+            name=name,
+            state="up",
+            max_time_s=None,
+            default=name == "free",
+            nodes_total=2,
+            gpu_types=gpus,
+            free_by_node=dict(shared),
+        )
+        for name in ("free", "lab", "lowprio")
+    ]
+    data = cluster_inspect(env.ctx, cluster_id="fake", checks=["capacity"])
+    cap = by_name(data)["capacity"]
+    assert "12 GPU(s) idle on 2 healthy node(s)" in cap.summary, cap.summary
 
 
 def test_source_failures_map_to_unavailable_and_unsupported(env: Env) -> None:

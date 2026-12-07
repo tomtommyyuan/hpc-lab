@@ -1741,6 +1741,8 @@ class SlurmScheduler:
                 idle = max(0, total - used)
                 if availability == "free":
                     slot["free"] += idle
+                    if idle:
+                        pa.free_by_node[node] = pa.free_by_node.get(node, 0) + idle
                 elif availability == "unavailable":
                     slot["unavailable"] += idle
         for name, kv in extra.items():
@@ -1763,6 +1765,7 @@ class SlurmScheduler:
                 nodes_total=len(acc[name].nodes),
                 gpu_types=acc[name].gpus,
                 preemptible=self._preemptible(name, extra.get(name), tiers),
+                free_by_node=dict(acc[name].free_by_node),
             )
             for name in order
         ]
@@ -2368,6 +2371,7 @@ class _PartitionAcc:
     max_time_s: int | None = None
     nodes: set[str] = field(default_factory=set)
     gpus: dict[str, dict[str, int]] = field(default_factory=dict)
+    free_by_node: dict[str, int] = field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------

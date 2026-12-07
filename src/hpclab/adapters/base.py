@@ -217,6 +217,9 @@ class PartitionInfo:
     nodes_total: int | None
     gpu_types: dict[str, dict[str, int]]  # gpu_type -> {"total": n, "used": m, "free": k}
     preemptible: bool | None = None
+    # node -> idle GPUs on that (healthy) node; nodes usually belong to several partitions, so a
+    # cluster-wide total must de-duplicate by node instead of summing partitions
+    free_by_node: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
