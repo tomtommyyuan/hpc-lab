@@ -87,7 +87,9 @@ DENIED = [
     "ssh cluster bash -lc 'sbatch job.sh'",
     "ssh cluster /usr/bin/scancel 9",
     "ssh cluster scontrol requeue 5",
-    "ssh cluster sbatch --test-only job.sh",
+    "ssh cluster 'sbatch --test-only a.sh; sbatch b.sh'",
+    "sbatch job.sh --test-only",  # after the script it is the script's argument, and the job is queued
+    "ssh cluster sbatch -p gpu --test-only job.sh",  # the guard does not parse sbatch options
     "echo 'sbatch job.sh' | ssh cluster bash",
     "ssh cluster <<'EOF'\nsbatch job.sh\nEOF",
     "timeout 30 ssh cluster 'scancel 3'",
@@ -118,6 +120,10 @@ ALLOWED = [
     "command -v sbatch",
     "man scancel",
     "sbatch --version",
+    "sbatch --test-only -p gpu job.sh",
+    "ssh cluster sbatch --test-only job.sh",
+    "ssh cluster 'for a in x y; do sbatch --test-only -A $a --wrap true 2>&1 | head -3; done'",
+    "srun --test-only -p gpu true",
     "echo run sbatch yourself",
     "echo sbatch_lose_reply=1",
     "# sbatch job.sh",
@@ -137,7 +143,7 @@ ALLOWED = [
 def test_guard_denies_commands_that_change_slurm_jobs(command: str) -> None:
     reason = load(GUARD).decide(command)
     assert reason is not None, f"not denied: {command!r}"
-    assert "hpclab cancel" in reason and "ask the human" in reason
+    assert "hpclab cancel" in reason and "ask the human" in reason and "--test-only" in reason
 
 
 @pytest.mark.parametrize("command", ALLOWED)

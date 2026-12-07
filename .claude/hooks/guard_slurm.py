@@ -25,6 +25,9 @@ SCONTROL_VERBS = frozenset(
     {"update", "hold", "uhold", "release", "requeue", "requeuehold", "suspend", "resume", "top"}
 )
 HARMLESS_ARGS = frozenset({"--version", "-V", "--help", "-h", "--usage"})
+# With --test-only as their first argument these validate a job and queue nothing.
+DRY_RUN_COMMANDS = frozenset({"sbatch", "srun"})
+DRY_RUN = "--test-only"
 SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
 KEYWORDS = frozenset({"if", "then", "elif", "else", "do", "while", "until", "!", "{", "}", "time"})
 # Commands that run another command, with the options of theirs that take a value.
@@ -56,6 +59,7 @@ REDIRECT_ONLY = re.compile(r"^\d*(?:<<?|>>?|&>>?|>\|)$")
 NUMBER = re.compile(r"^\d+(?:\.\d+)?[smhd]?$")
 SHELL_C = re.compile(r"^-[A-Za-z]*c[A-Za-z]*$")
 HEREDOC = re.compile(r"(?<!<)<<(?!<)-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+SEGMENT_END = re.compile(r"[;|&\n]")
 _JOB_WORDS = "|".join(sorted(JOB_COMMANDS))
 _VERBS = "|".join(sorted(SCONTROL_VERBS))
 # A job command as a word of its own, bare or with a path in front (not `job.sbatch`, not `--sbatch`).
@@ -243,7 +247,8 @@ def inspect_command(words: list[str], verdict: Verdict, depth: int) -> None:
         verdict.uses_ssh = True
     elif name in JOB_COMMANDS:
         asks_only = bool(args) and all(a in HARMLESS_ARGS for a in args)
-        if not asks_only and not is_simulator_shim(head):
+        dry_run = name in DRY_RUN_COMMANDS and args[:1] == [DRY_RUN]
+        if not (asks_only or dry_run or is_simulator_shim(head)):
             verdict.found = verdict.found or name
     elif name == "scontrol":
         verb = next((a for a in args if not a.startswith("-")), "").lower()
@@ -267,6 +272,15 @@ def inspect_script(script: str, verdict: Verdict, depth: int = 0) -> None:
             inspect_script(body, verdict, depth + 1)
 
 
+def is_dry_run(command: str, mention: re.Match[str]) -> bool:
+    """True when the word right after this sbatch or srun is --test-only."""
+    if mention.group("job") not in DRY_RUN_COMMANDS:
+        return False
+    end = SEGMENT_END.search(command, mention.end())
+    following = command[mention.end() : end.start() if end else len(command)].split()
+    return following[:1] == [DRY_RUN]
+
+
 def decide(command: str) -> str | None:
     """The reason to deny ``command``, or None to allow it."""
     verdict = Verdict()
@@ -275,7 +289,7 @@ def decide(command: str) -> str | None:
     found = verdict.found
     if verdict.uses_ssh:
         # The remote side runs whatever text it is given, so any mention counts.
-        mention = MENTION.search(command)
+        mention = next((m for m in MENTION.finditer(command) if not is_dry_run(command, m)), None)
         if mention:
             found = mention.group("job") or f"scontrol {mention.group('verb')}"
             how = "over ssh"
@@ -287,8 +301,8 @@ def decide(command: str) -> str | None:
         "and the identity check before a cancel are all bypassed. Use hpclab instead: `hpclab submit`, "
         "`hpclab cancel`, `hpclab recover`, or the MCP tools run_submit, run_cancel and run_recover. "
         "For the simulator use `hpclab sim` or `uv run python -m hpclab.sim.cli --root <sim_root> "
-        "<command>`. If a raw Slurm command really is needed on a real cluster, stop and ask the "
-        "human to run it."
+        "<command>`. `sbatch --test-only ...` is allowed, because it queues nothing. If another raw "
+        "Slurm command really is needed on a real cluster, stop and ask the human to run it."
     )
 
 

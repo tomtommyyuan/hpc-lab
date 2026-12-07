@@ -33,8 +33,8 @@ uv run python scripts/gen_docs.py          # after changing a tool, a parameter 
 2. **Never touch a job on a real cluster directly.** No `sbatch`, `srun`, `salloc`, `scancel` or
    `scontrol update`, on the machine or over `ssh`. Go through `hpclab`, so that the job is in the
    ledger and a cancel checks the job's identity first. Read-only commands (`squeue`, `sacct`,
-   `sinfo`, `scontrol show`) are fine. A hook blocks the rest. If you think a raw command is
-   needed, ask the human.
+   `sinfo`, `scontrol show`, `sbatch --test-only`) are fine. A hook blocks the rest. If you think
+   a raw command is needed, ask the human.
 3. **The human logs in.** Passwords and two-factor prompts are typed by the human
    (`hpclab auth <cluster>`). When a command says authentication has expired, stop and say so.
 4. **Nothing personal in the repository.** No user names, Slurm accounts, QoS names, SSH aliases
@@ -81,7 +81,7 @@ uv run python scripts/gen_docs.py          # after changing a tool, a parameter 
 
 | Hook | Runs | What it does |
 |---|---|---|
-| `.claude/hooks/guard_slurm.py` | before every Bash command | Denies a command that would submit, cancel or change a Slurm job directly or over ssh (rule 2). Read-only commands and the simulator's own shims pass. |
+| `.claude/hooks/guard_slurm.py` | before every Bash command | Denies a command that would submit, cancel or change a Slurm job directly or over ssh (rule 2). Read-only commands, `sbatch --test-only` and the simulator's own shims pass. |
 | `.claude/hooks/ruff_edited_file.py` | after an Edit or Write of a `.py` file | Runs `ruff format` on the file and hands `ruff check` findings back to the agent. It does not auto-fix lint: that would delete an import the next edit is about to use. |
 | `.githooks/pre-commit` | on `git commit` | Ruff on the staged Python files, `gen_docs.py --check` when `src/hpclab` or the generated docs are staged, a scan of the added lines for personal identifiers (`scripts/check_identifiers.py`), and gitleaks if it is installed. |
 | `.githooks/commit-msg` | on `git commit` | The same identifier scan on the commit message. |
