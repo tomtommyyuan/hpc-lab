@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -1740,6 +1741,14 @@ def _env_summary(doc: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def gpu_type_matches(gpu_type: str, device_names: Sequence[str]) -> bool:
+    """Whether a Slurm GRES type names the GPU model a job saw. Spaces and punctuation are ignored:
+    the GRES ``titanx`` is nvidia-smi's "NVIDIA GeForce GTX TITAN X" (a plain substring test
+    reported drift there), ``2080ti`` is "NVIDIA GeForce RTX 2080 Ti"."""
+    want = re.sub(r"[^a-z0-9]", "", gpu_type.lower())
+    return bool(want) and any(want in re.sub(r"[^a-z0-9]", "", str(n).lower()) for n in device_names)
+
+
 def _env_view(ctx: ServiceContext, run: Row, focus: Row, attempts: Sequence[Row]) -> EnvView:
     spec = jload(run["spec_json"], {}) or {}
     runtime = sub_dict(spec, "runtime")
@@ -1758,7 +1767,7 @@ def _env_view(ctx: ServiceContext, run: Row, focus: Row, attempts: Sequence[Row]
     drift: list[str] = []
     gtype = declared.get("gpu_type")
     names = observed.get("gpu_names") or []
-    if gtype and names and not any(str(gtype).lower() in n.lower() for n in names):
+    if gtype and names and not gpu_type_matches(str(gtype), names):
         drift.append(f"declared gpu_type {gtype!r} but the job saw {names}")
     for other in attempts:
         if other["attempt_id"] == focus["attempt_id"] or other["seq"] >= focus["seq"]:

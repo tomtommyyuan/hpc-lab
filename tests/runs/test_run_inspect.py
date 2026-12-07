@@ -267,6 +267,18 @@ def test_env_drift_between_attempts(env: Env) -> None:
     assert any("evaluation_collect" in h for h in data.recommended_next)
 
 
+def test_gpu_type_matches_names_with_spaces_and_suffixes() -> None:
+    from hpclab.services.runs import gpu_type_matches
+
+    # Real-cluster trial: GRES "titanx" ran on "NVIDIA GeForce GTX TITAN X" and was reported as drift
+    assert gpu_type_matches("titanx", ["NVIDIA GeForce GTX TITAN X"])
+    assert gpu_type_matches("2080ti", ["NVIDIA GeForce RTX 2080 Ti"])
+    assert gpu_type_matches("a100", ["NVIDIA A100-SXM4-80GB"])
+    assert gpu_type_matches("v100", ["Tesla V100-SXM2-32GB"])
+    assert not gpu_type_matches("a100", ["NVIDIA H100"])
+    assert not gpu_type_matches("---", ["NVIDIA H100"])
+
+
 def test_uncertain_attempt_hints_never_suggest_resubmitting(env: Env) -> None:
     run_id, _ = seed(env, phase="submission_uncertain", scheduler_state="UNKNOWN", job_id=None)
     data = run_inspect(env.ctx, run_id=run_id)
