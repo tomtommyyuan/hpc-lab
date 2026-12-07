@@ -110,7 +110,8 @@ class SimConfig:
     accounting_lag_s: float = 0.0  # slurmdbd view lags the controller by this much
     kill_wait_s: float = 1.0  # SIGTERM -> SIGKILL grace (KillWait)
     poll_interval_s: float = 0.1  # job runner scheduling/supervision tick
-    fate_delay_s: float = 0.5  # when injected node-fail/preempt/OOM strikes after start
+    # When an injected node-fail/preempt/OOM strikes after start (earlier if the script ends first).
+    fate_delay_s: float = 0.5
     enforce_part_limits: bool = True  # False: over-limit jobs pend with PartitionTimeLimit
     max_submit_jobs_per_user: int | None = None
     def_mem_per_cpu_mb: int = 4096

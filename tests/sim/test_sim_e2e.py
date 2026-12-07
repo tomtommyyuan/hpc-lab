@@ -494,6 +494,46 @@ def test_injected_fates(sim: SimCluster, slurm: SlurmScheduler, write_script, wo
     assert "oom-kill event" in (workdir / f"fate-{fates['oom_next']}.out").read_text()
 
 
+def test_injected_fates_strike_jobs_that_end_before_the_fate_delay(tmp_path: Path) -> None:
+    # The job that consumed a *_next fault always meets that fate. These scripts are long gone
+    # when the 30 s fate delay is over, so the fate lands as each one exits: whether an injected
+    # failure happens must not depend on how fast the machine runs the script.
+    with sim_cluster(tmp_path, fate_delay_s=30.0) as cluster:
+        _, sched, _ = sim_scheduler(cluster)
+        work = cluster.fs_root / "w"
+        work.mkdir(parents=True)
+        head = "#!/bin/bash\n#SBATCH --output=quick-%j.out\n#SBATCH --open-mode=append\n"
+        body = 'echo "restart=$SLURM_RESTART_COUNT"\n'
+        (work / "final.sbatch").write_text(f"{head}#SBATCH --no-requeue\n{body}")
+        (work / "requeueable.sbatch").write_text(head + body)
+
+        fates = {}
+        for fault in ("node_fail_next", "preempt_next", "oom_next"):
+            cluster.set_faults(**{fault: 1})
+            fates[fault] = sched.submit(str(work / "final.sbatch"), workdir=str(work)).job_id
+        states = {fault: finished(cluster, job_id)["state"] for fault, job_id in fates.items()}
+        assert states == {
+            "node_fail_next": "NODE_FAIL",
+            "preempt_next": "PREEMPTED",
+            "oom_next": "OUT_OF_MEMORY",
+        }
+        out = {fault: (work / f"quick-{job_id}.out").read_text() for fault, job_id in fates.items()}
+        assert all(text.startswith("restart=0\n") for text in out.values())  # each script ran to its end
+        assert "DUE TO PREEMPTION" in out["preempt_next"] and "oom-kill event" in out["oom_next"]
+        acct = {o.job_id: o for o in sched.query_accounting(job_ids=list(fates.values())).jobs}
+        assert acct[fates["oom_next"]].exit_signal == 125
+
+        cluster.set_faults(requeue_next=1)  # preempt-and-requeue: the script runs a second time
+        again = sched.submit(str(work / "requeueable.sbatch"), workdir=str(work)).job_id
+        assert finished(cluster, again)["state"] == "COMPLETED"
+        record = cluster.state.job(int(again))
+        assert record is not None and record.restart_count == 1
+        assert [seg["state"] for seg in record.segments] == ["PREEMPTED"]
+        text = (work / f"quick-{again}.out").read_text()
+        assert "restart=0" in text and "DUE TO JOB REQUEUE" in text and text.endswith("restart=1\n")
+        assert cluster.faults().requeue_next == 0
+
+
 def test_dependencies(sim: SimCluster, slurm: SlurmScheduler, write_script, workdir: Path) -> None:
     first = slurm.submit(str(write_script("sleep 1", name="first.sbatch")), workdir=str(workdir)).job_id
     then = write_script("echo after", f"--dependency=afterok:{first}", name="then.sbatch")
