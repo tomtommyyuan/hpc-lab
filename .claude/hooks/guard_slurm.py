@@ -36,6 +36,8 @@ WRAPPERS: dict[str, frozenset[str]] = {
     "xargs": frozenset({"-I", "-n", "-P", "-L", "-d", "-E", "-s", "-a"}),
     "stdbuf": frozenset({"-i", "-o", "-e"}),
     "watch": frozenset({"-n"}),
+    "sshpass": frozenset({"-p", "-f", "-d", "-P"}),
+    "parallel": frozenset({"-j", "-N", "-S"}),
     "nohup": frozenset(),
     "exec": frozenset(),
     "command": frozenset(),
@@ -43,6 +45,8 @@ WRAPPERS: dict[str, frozenset[str]] = {
     "setsid": frozenset(),
     "caffeinate": frozenset(),
 }
+REMOTE_SHELLS = frozenset({"ssh", "autossh", "mosh"})
+FIND_EXEC = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
 SIM_MARKER = b"hpclab.sim.cli"  # the simulator's shims exec `python -m hpclab.sim.cli <cmd>`
 MAX_DEPTH = 6
 
@@ -51,7 +55,7 @@ REDIRECT = re.compile(r"^\d*(?:[<>]|&>)")
 REDIRECT_ONLY = re.compile(r"^\d*(?:<<?|>>?|&>>?|>\|)$")
 NUMBER = re.compile(r"^\d+(?:\.\d+)?[smhd]?$")
 SHELL_C = re.compile(r"^-[A-Za-z]*c[A-Za-z]*$")
-HEREDOC = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+HEREDOC = re.compile(r"(?<!<)<<(?!<)-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
 _JOB_WORDS = "|".join(sorted(JOB_COMMANDS))
 _VERBS = "|".join(sorted(SCONTROL_VERBS))
 # A job command as a word of its own, bare or with a path in front (not `job.sbatch`, not `--sbatch`).
@@ -170,12 +174,11 @@ def split_heredocs(script: str) -> tuple[str, list[tuple[str, str]]]:
         kept.append(line)
         i += 1
         for match in HEREDOC.finditer(line):
-            body: list[str] = []
-            while i < len(lines) and lines[i].strip() != match.group(2):
-                body.append(lines[i])
-                i += 1
-            i += 1  # the delimiter line
-            docs.append((line, "\n".join(body)))
+            end = next((j for j in range(i, len(lines)) if lines[j].strip() == match.group(2)), None)
+            if end is None:
+                continue  # no closing line: a shift or quoted text, so nothing is skipped
+            docs.append((line, "\n".join(lines[i:end])))
+            i = end + 1
     return "\n".join(kept), docs
 
 
@@ -232,7 +235,11 @@ def inspect_command(words: list[str], verdict: Verdict, depth: int) -> None:
                 break
     elif name == "eval":
         inspect_script(" ".join(args), verdict, depth + 1)
-    elif name == "ssh":
+    elif name == "find":
+        for i, arg in enumerate(args):
+            if arg in FIND_EXEC:
+                inspect_command(args[i + 1 :], verdict, depth)
+    elif name in REMOTE_SHELLS:
         verdict.uses_ssh = True
     elif name in JOB_COMMANDS:
         asks_only = bool(args) and all(a in HARMLESS_ARGS for a in args)
@@ -256,7 +263,7 @@ def inspect_script(script: str, verdict: Verdict, depth: int = 0) -> None:
     for owner, body in heredocs:
         # A here-document is data (`cat > job.sh <<EOF`) unless a shell or ssh reads it as a script.
         names = {os.path.basename(command_name(words)[0]) for words in simple_commands(owner)[0]}
-        if names & (SHELLS | {"ssh"}):
+        if names & (SHELLS | REMOTE_SHELLS):
             inspect_script(body, verdict, depth + 1)
 
 

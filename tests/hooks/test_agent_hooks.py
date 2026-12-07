@@ -91,6 +91,12 @@ DENIED = [
     "echo 'sbatch job.sh' | ssh cluster bash",
     "ssh cluster <<'EOF'\nsbatch job.sh\nEOF",
     "timeout 30 ssh cluster 'scancel 3'",
+    "sshpass -f pw ssh cluster scancel 3",
+    "find jobs -name '*.sh' -exec sbatch {} \\;",
+    "ls *.sh | parallel sbatch",
+    'cat <<< "queue"\nsbatch job.sh',  # a here-string hides nothing
+    "echo $((1 << n))\nsbatch job.sh",  # nor does a shift
+    'git commit -m "notes on <<EOF"\nscancel 5',
 ]
 
 ALLOWED = [
@@ -122,6 +128,8 @@ ALLOWED = [
     "ssh cluster scontrol show job 5",
     "ssh cluster cat job.sbatch",
     "ssh cluster 'ls ~/runs; tail -n 20 ~/runs/slurm-5.out'",
+    "find tests -name '*sbatch*' -exec wc -l {} +",
+    'grep -c sbatch <<< "$(cat docs/cli.md)"',
 ]
 
 
@@ -297,15 +305,14 @@ def test_checker_reads_the_hash_list_the_profile_tests_own(checker: ModuleType) 
     assert token_hash("jdoe") == owner.token_hash("jdoe")
 
 
-def test_checker_finds_identifiers_in_added_lines_and_paths(checker: ModuleType) -> None:
+def test_checker_finds_identifiers_in_added_lines_and_in_paths(checker: ModuleType) -> None:
     hashes = frozenset({token_hash("jdoe"), token_hash("acct42")})
     found = checker.scan(checker.added_lines(DIFF), hashes, frozenset())
-    assert [(path, line) for path, line, _, _ in found] == [
-        ("docs/notes.md", 4),
-        ("docs/notes.md", 22),
-        ("tests/fixtures/jdoe.log", 0),
-    ]
+    assert [(path, line) for path, line, _, _ in found] == [("docs/notes.md", 4), ("docs/notes.md", 22)]
     assert {kind for _, _, kind, _ in found} == {"a private identifier"}
+    # A path counts too (line 0): a binary file adds no lines, but its name is published.
+    by_path = checker.scan([("tests/fixtures/jdoe.bin", 0, "tests/fixtures/jdoe.bin")], hashes, frozenset())
+    assert [(path, line) for path, line, _, _ in by_path] == [("tests/fixtures/jdoe.bin", 0)]
 
 
 def test_checker_matches_the_local_user_name_as_a_whole_word(checker: ModuleType) -> None:

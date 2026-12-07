@@ -49,9 +49,9 @@ def main() -> int:
         return 0
     shown = path.relative_to(root).as_posix()
 
-    subprocess.run([ruff, "format", "--quiet", str(path)], cwd=root, check=False)
+    subprocess.run([ruff, "format", "--quiet", "--force-exclude", str(path)], cwd=root, check=False)
     lint = subprocess.run(
-        [ruff, "check", "--quiet", "--output-format", "concise", str(path)],
+        [ruff, "check", "--quiet", "--force-exclude", "--output-format", "concise", str(path)],
         cwd=root,
         capture_output=True,
         text=True,

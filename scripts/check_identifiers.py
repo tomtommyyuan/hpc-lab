@@ -70,13 +70,11 @@ def identifiers_in(text: str, hashes: frozenset[str], names: frozenset[str]) -> 
 
 
 def added_lines(diff: str) -> Iterator[tuple[str, int, str]]:
-    """(path, line number, text) for every line a unified diff adds; line 0 is the path itself."""
+    """(path, line number, text) for every line a unified diff adds."""
     path, lineno = "", 0
     for line in diff.splitlines():
         if line.startswith("+++ "):
             path = line[4:].removeprefix("b/")
-            if path != "/dev/null":
-                yield path, 0, path
         elif match := HUNK.match(line):
             lineno = int(match.group(1))
         elif line.startswith("+"):
@@ -100,19 +98,17 @@ def file_lines(path: Path) -> Iterator[tuple[str, int, str]]:
             yield str(path), lineno, text
 
 
+def git_output(argv: list[str]) -> str:
+    return subprocess.run(argv, cwd=REPO, capture_output=True, text=True, errors="replace", check=True).stdout
+
+
 def main(argv: list[str]) -> int:
     if argv:
         lines: Iterable[tuple[str, int, str]] = [entry for name in argv for entry in file_lines(Path(name))]
     else:
-        diff = subprocess.run(
-            ["git", "diff", "--cached", "-U0", "--no-color", "--no-ext-diff", "--diff-filter=ACMR"],
-            cwd=REPO,
-            capture_output=True,
-            text=True,
-            errors="replace",
-            check=True,
-        ).stdout
-        lines = added_lines(diff)
+        staged = ["git", "diff", "--cached", "--no-color", "--no-ext-diff", "--diff-filter=ACMR"]
+        paths = git_output([*staged, "--name-only"]).splitlines()  # also names binary files
+        lines = [*((path, 0, path) for path in paths), *added_lines(git_output([*staged, "-U0"]))]
     findings = scan(lines, private_hashes(), local_names())
     for path, lineno, kind, text in findings:
         where = f"{path}:{lineno}" if lineno else f"{path} (the path)"
