@@ -80,8 +80,8 @@ Markers are declared in `pyproject.toml`:
 Before you open a pull request:
 
 ```bash
-uv run ruff check src tests scripts benchmarks
-uv run ruff format --check src tests scripts
+uv run ruff check src tests scripts benchmarks .claude
+uv run ruff format --check src tests scripts .claude
 uv run mypy
 uv run pytest -m "not sim and not slow"
 uv run pytest -m sim                      # when you touched submission, observation, the controller or the sim

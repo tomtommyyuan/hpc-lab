@@ -19,8 +19,8 @@ uv run pytest -m "not sim and not slow"    # fast suite, under 3 min: before eve
 uv run pytest -m sim                       # simulator end to end, about 9 min: after touching
                                            # submission, observation, the controller or the sim
 uv run hpclab demo --fast                  # the whole flow on the simulator, about 30 s
-uv run ruff check src tests scripts benchmarks
-uv run ruff format src tests scripts
+uv run ruff check src tests scripts benchmarks .claude
+uv run ruff format src tests scripts .claude
 uv run mypy
 uv run python scripts/gen_docs.py          # after changing a tool, a parameter or a CLI option
 ```
