@@ -1,0 +1,4 @@
+Traceback (most recent call last):
+  File "/hai/scratch/alice/hpclab/attempts/att_01J8ZK3Q7M/work/train.py", line 300, in <module>
+    with open("results.json", "w") as fh:
+OSError: [Errno 30] Read-only file system: 'results.json'

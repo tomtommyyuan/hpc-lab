@@ -1,0 +1,41 @@
+[rank0]: Traceback (most recent call last):
+[rank0]:   File "/hai/scratch/alice/hpclab/attempts/att_01J8ZK3Q7M/work/train.py", line 214, in <module>
+[rank0]:     main()
+[rank0]:   File "/hai/scratch/alice/hpclab/attempts/att_01J8ZK3Q7M/work/train.py", line 187, in main
+[rank0]:     loss = model(**batch).loss
+[rank0]:            ^^^^^^^^^^^^^^^
+[rank0]:   File "/hai/scratch/alice/venvs/llm/lib/python3.12/site-packages/torch/nn/modules/module.py", line 1751, in _wrapped_call_impl
+[rank0]:     return self._call_impl(*args, **kwargs)
+[rank0]:            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[rank0]:   File "/hai/scratch/alice/venvs/llm/lib/python3.12/site-packages/transformers/models/llama/modeling_llama.py", line 262, in forward
+[rank0]:     attn_weights = torch.matmul(query_states, key_states.transpose(2, 3)) * self.scaling
+[rank0]:                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+[rank0]: torch.OutOfMemoryError: CUDA out of memory. Tried to allocate 4.00 GiB. GPU 0 has a total capacity of 79.19 GiB of which 2.31 GiB is free. Including non-PyTorch memory, this process has 76.87 GiB memory in use. Of the allocated memory 69.02 GiB is allocated by PyTorch, and 6.33 GiB is reserved by PyTorch but unallocated. If reserved but unallocated memory is large try setting PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True to avoid fragmentation.  See documentation for Memory Management  (https://pytorch.org/docs/stable/notes/cuda.html#environment-variables)
+E0927 10:15:46.002000 139 torch/distributed/elastic/multiprocessing/api.py:874] failed (exitcode: 1) local_rank: 0 (pid: 1234) of binary: /hai/scratch/alice/venvs/llm/bin/python
+Traceback (most recent call last):
+  File "/hai/scratch/alice/venvs/llm/bin/torchrun", line 10, in <module>
+    sys.exit(main())
+             ^^^^^^
+  File "/hai/scratch/alice/venvs/llm/lib/python3.12/site-packages/torch/distributed/elastic/multiprocessing/errors/__init__.py", line 355, in wrapper
+    return f(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^
+  File "/hai/scratch/alice/venvs/llm/lib/python3.12/site-packages/torch/distributed/run.py", line 892, in main
+    run(args)
+  File "/hai/scratch/alice/venvs/llm/lib/python3.12/site-packages/torch/distributed/launcher/api.py", line 270, in launch_agent
+    raise ChildFailedError(
+torch.distributed.elastic.multiprocessing.errors.ChildFailedError: 
+============================================================
+train.py FAILED
+------------------------------------------------------------
+Failures:
+  <NO_OTHER_FAILURES>
+------------------------------------------------------------
+Root Cause (first observed failure):
+[0]:
+  time      : 2026-09-27_10:15:45
+  host      : haic-hgx-3.stanford.edu
+  rank      : 0 (local_rank: 0)
+  exitcode  : 1 (pid: 1234)
+  error_file: <N/A>
+  traceback : To enable traceback see: https://pytorch.org/docs/stable/elastic/errors.html
+============================================================

@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from ops_support import LOG_DIR, read_log
+from ops_support import FAKE_SECRETS, LOG_DIR, read_log
 
 from hpclab.domain.models import ResourceSpec
 from hpclab.domain.states import AppState, SchedulerState
@@ -39,7 +39,7 @@ def run(stderr: str = "", stdout: str = "", **facts: Any) -> Diagnosis:
 def all_fixture_texts() -> list[tuple[str, str, str]]:
     out = []
     for path in sorted(LOG_DIR.glob("*.log")):
-        text = path.read_text(encoding="utf-8")
+        text = read_log(path.name)
         out.append(
             (path.name, "" if ".stdout." in path.name else text, text if ".stdout." in path.name else "")
         )
@@ -590,9 +590,10 @@ def test_ansi_codes_rank_prefixes_and_progress_bars_are_normalised() -> None:
 
 
 def test_secrets_never_leave_the_function(log: Callable[[str], str]) -> None:
-    dumped = run(log("secrets.stderr.log"), **FAILED).model_dump_json()
-    assert "hf_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789" not in dumped
-    assert "ghp_1234567890abcdefghijABCDEFGHIJ123456" not in dumped
+    stderr = log("secrets.stderr.log")
+    assert all(secret in stderr for secret in FAKE_SECRETS.values())  # the fixture really has them
+    dumped = run(stderr, **FAILED).model_dump_json()
+    assert not any(secret in dumped for secret in FAKE_SECRETS.values())
     assert "[REDACTED]" in dumped
 
 

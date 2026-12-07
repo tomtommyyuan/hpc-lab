@@ -1,0 +1,6 @@
+Traceback (most recent call last):
+  File "/hai/scratch/alice/hpclab/attempts/att_01J8ZK3Q7M/work/train.py", line 51, in <module>
+    df = pd.read_csv("data/train.csv")
+  File "/hai/scratch/alice/venvs/llm/lib/python3.12/site-packages/pandas/io/common.py", line 873, in get_handle
+    handle = open(
+FileNotFoundError: [Errno 2] No such file or directory: 'data/train.csv'

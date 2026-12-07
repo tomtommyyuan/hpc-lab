@@ -1,0 +1,8 @@
+Traceback (most recent call last):
+  File "/hai/scratch/alice/hpclab/attempts/att_01J8ZK3Q7M/work/train.py", line 125, in <module>
+    model.load_state_dict(state["model"])
+  File "/hai/scratch/alice/venvs/llm/lib/python3.12/site-packages/torch/nn/modules/module.py", line 2581, in load_state_dict
+    raise RuntimeError(
+RuntimeError: Error(s) in loading state_dict for GPT:
+	Missing key(s) in state_dict: "transformer.wte.weight", "transformer.wpe.weight", "lm_head.weight".
+	Unexpected key(s) in state_dict: "module.transformer.wte.weight", "module.transformer.wpe.weight", "module.lm_head.weight".

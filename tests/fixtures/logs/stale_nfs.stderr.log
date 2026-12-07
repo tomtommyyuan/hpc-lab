@@ -1,0 +1,4 @@
+Traceback (most recent call last):
+  File "/hai/scratch/alice/hpclab/attempts/att_01J8ZK3Q7M/work/data.py", line 77, in __iter__
+    with open(shard, "rb") as fh:
+OSError: [Errno 116] Stale file handle: '/hai/scratch/alice/data/shards/train-00017.tar'

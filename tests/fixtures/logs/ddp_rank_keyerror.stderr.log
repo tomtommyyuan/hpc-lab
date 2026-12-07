@@ -1,0 +1,12 @@
+[rank1]: Traceback (most recent call last):
+[rank1]:   File "/hai/scratch/alice/hpclab/attempts/att_01J8ZK3Q7M/work/train.py", line 142, in <module>
+[rank1]:     main(cfg)
+[rank1]:   File "/hai/scratch/alice/hpclab/attempts/att_01J8ZK3Q7M/work/train.py", line 98, in main
+[rank1]:     for batch in loader:
+[rank1]:   File "/hai/scratch/alice/hpclab/attempts/att_01J8ZK3Q7M/work/data.py", line 57, in __getitem__
+[rank1]:     label = self.labels[sample["image_id"]]
+[rank1]:             ~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^
+[rank1]: KeyError: 'img_000918'
+[rank0]:[E927 11:02:10.000000000 ProcessGroupNCCL.cpp:616] [Rank 0] Watchdog caught collective operation timeout: WorkNCCL(SeqNum=912, OpType=ALLREDUCE, NumelIn=23068672, NumelOut=23068672, Timeout(ms)=600000) ran for 600017 milliseconds before timing out.
+[rank0]:[E927 11:02:10.000100000 ProcessGroupNCCL.cpp:630] [Rank 0] Some NCCL operations have failed or timed out. Due to the asynchronous nature of CUDA kernels, subsequent GPU operations might run on corrupted/incomplete data.
+terminate called after throwing an instance of 'c10::DistBackendError'

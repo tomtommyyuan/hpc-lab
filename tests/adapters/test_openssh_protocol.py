@@ -7,6 +7,7 @@ inject faults — truncated uploads, garbage replies, old interpreters — at th
 from __future__ import annotations
 
 import ast
+import errno
 import json
 import os
 import shutil
@@ -26,6 +27,7 @@ from hpclab.adapters.remote_helper import (
     RawResult,
     RemoteFileOps,
     RemoteHelperError,
+    _errno_from_message,
     _mtime,
     pathlib_form,
     split_after_marker,
@@ -247,6 +249,40 @@ class TestPathAndTimeHelpers:
         assert _mtime(str(sec), f"{sec}.{nsec:09d}") == st.st_mtime  # BSD %Fm
         assert _mtime(str(sec), f"2026-09-27 10:00:{sec % 60:02d}.{nsec:09d} +0000") == st.st_mtime  # GNU %y
         assert _mtime("1790561021", "2026-09-27 10:00:00 +0000") == 1790561021.0
+
+
+class TestFallbackErrors:
+    """The coreutils fallback only has the tool's message to go on. These are recorded from
+    GNU coreutils 9.7 (Debian), BSD (macOS 15) and uutils coreutils 0.10.0 (Ubuntu 26.04), each
+    asked to create a directory or a temporary file where it cannot."""
+
+    @pytest.mark.parametrize(
+        ("message", "expected"),
+        [
+            ("mkdir: cannot create directory 'a.txt': File exists", errno.EEXIST),  # GNU
+            ("mkdir: a.txt: File exists", errno.EEXIST),  # BSD
+            ("mkdir: Already exists", errno.EEXIST),  # uutils
+            ("mkdir: cannot create directory 'a.txt': Not a directory", errno.ENOTDIR),  # GNU
+            ("mkdir: a.txt: Not a directory", errno.ENOTDIR),  # BSD
+            ("mkdir: Not a directory", errno.ENOTDIR),  # uutils
+            (
+                "mktemp: failed to create file via template 'a.txt/.hpclab-XXXXXXXXXX': Not a directory",
+                errno.ENOTDIR,
+            ),
+            ("mktemp: mkstemp failed on a.txt/.hpclab-0hejXRmsOt: Not a directory", errno.ENOTDIR),
+            ('mktemp: Not a directory (os error 20) at path "/tmp/a.txt/.hpclab-H1sEol2bgb"', errno.ENOTDIR),
+            ("mkdir: cannot create directory '/tmp/d': Permission denied", errno.EACCES),  # GNU
+            ("mkdir: d/x: Permission denied", errno.EACCES),  # BSD
+            ("mkdir: Permission denied", errno.EACCES),  # uutils
+            ("mkdir: cannot create directory '/ro/x': Read-only file system", errno.EROFS),  # GNU
+            ("mkdir: Read-only file system", errno.EROFS),  # uutils
+            ("mkdir: No space left on device", errno.ENOSPC),  # uutils
+            ("cat: -: No space left on device", errno.ENOSPC),
+            ("something this table has never seen", errno.EIO),
+        ],
+    )
+    def test_tool_messages_map_to_errno(self, message: str, expected: int) -> None:
+        assert _errno_from_message(message) == expected
 
 
 class TestClassifier:

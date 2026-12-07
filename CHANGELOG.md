@@ -5,6 +5,25 @@ All notable changes to HPC Lab are recorded here. The format follows
 [semantic versioning](https://semver.org/) (while at 0.x, minor versions may break
 compatibility).
 
+## Unreleased
+
+### Added
+
+- **Continuous integration.** GitHub Actions runs Ruff, mypy, the generated-docs check, the fast
+  suite on Ubuntu and macOS, the simulator suite, and a clean install of the wheel followed by
+  `hpclab demo --fast` on every pull request. A nightly workflow runs the full suite and the
+  quick fault matrix.
+
+### Fixed
+
+- **Test files missing from the repository.** Ignore rules meant for local state (`*.log`,
+  `evidence/`) had kept 32 log fixtures and the 106 tests under `tests/evidence/` out of git, so
+  a clean checkout failed 63 diagnosis tests. The files are tracked now, and a test fails if
+  `.gitignore` hides a file under `tests/`.
+- **Shell fallback on uutils coreutils.** On a login node without Python, `mkdir -p` over an
+  existing file surfaced as a generic I/O error where coreutils is uutils (Ubuntu 25.10 and
+  later), because its message reads "Already exists". It is a `FileExistsError` again.
+
 ## 0.1.0 - 2026-09-28
 
 First public release (alpha). Tested against a process-level Slurm simulator, recorded real

@@ -1,0 +1,3 @@
+Epoch 3:  40%|████      | 2000/5000 [12:13<18:20,  2.73it/s, loss=0.415]Epoch 3:  41%|████▏     | 2050/5000 [12:31<18:00,  2.73it/s, loss=0.412]
+/var/spool/slurmd/job4471823/slurm_script: line 38: 918273 Killed                  python train.py --config configs/big.yaml
+slurmstepd: error: Detected 1 oom-kill event(s) in StepId=4471823.batch. Some of your processes may have been killed by the cgroup out-of-memory handler.

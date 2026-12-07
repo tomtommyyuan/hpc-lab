@@ -1,0 +1,2 @@
+[2026-09-27 09:12:40] epoch 7 step 12800 loss 0.644
+slurmstepd: error: *** JOB 4472001 ON haic-hgx-6 CANCELLED AT 2026-09-27T09:12:44 DUE TO PREEMPTION ***

@@ -1,0 +1,8 @@
+Fatal Python error: Segmentation fault
+
+Thread 0x00007f5c2d7fe700 (most recent call first):
+  File "/hai/scratch/alice/venvs/llm/lib/python3.12/site-packages/flash_attn/flash_attn_interface.py", line 91 in _flash_attn_forward
+  File "/hai/scratch/alice/hpclab/attempts/att_01J8ZK3Q7M/work/model.py", line 144 in forward
+
+Extension modules: numpy.core._multiarray_umath, torch._C, flash_attn_2_cuda (total: 48)
+/var/spool/slurmd/job4473002/slurm_script: line 20: 4242 Segmentation fault      (core dumped) python train.py
