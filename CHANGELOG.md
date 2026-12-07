@@ -16,6 +16,11 @@ compatibility).
 
 ### Fixed
 
+- **Simulator results that depended on the machine's speed.** `sbatch` in the simulator stores
+  `JobHeldUser` and `Dependency` with the job instead of leaving them to the first scheduling
+  pass, and an injected node failure, preemption or OOM also strikes a job whose script ends
+  before the fault's delay. Four tests failed on a fast Linux machine because of these. One
+  usage test failed between 00:00 and 01:00 UTC and is anchored on the day boundary now.
 - **Test files missing from the repository.** Ignore rules meant for local state (`*.log`,
   `evidence/`) had kept 32 log fixtures and the 106 tests under `tests/evidence/` out of git, so
   a clean checkout failed 63 diagnosis tests. The files are tracked now, and a test fails if
