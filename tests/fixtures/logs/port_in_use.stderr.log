@@ -1,0 +1,8 @@
+[W927 10:00:01.000000000 socket.cpp:697] [c10d] The server socket has failed to listen on [::]:29500 (errno: 98 - Address already in use).
+[E927 10:00:01.000100000 socket.cpp:1011] [c10d] The server socket has failed to listen on any local network address. port: 29500, useIpv6: false, code: -98, name: EADDRINUSE, message: address already in use
+Traceback (most recent call last):
+  File "/hai/scratch/alice/hpclab/attempts/att_01J8ZK3Q7M/work/train.py", line 22, in <module>
+    dist.init_process_group("nccl")
+  File "/hai/scratch/alice/venvs/llm/lib/python3.12/site-packages/torch/distributed/rendezvous.py", line 189, in _create_c10d_store
+    return TCPStore(
+torch.distributed.DistNetworkError: The server socket has failed to listen on any local network address. port: 29500, useIpv6: false, code: -98, name: EADDRINUSE, message: address already in use

@@ -1,0 +1,5 @@
+{"schema":"hpclab.metrics/v1","step":1200,"total_steps":20000,"split":"train","time":1790500000.0,"metrics":{"loss":2.31,"lr":0.0003}}
+step 1300 | loss 3.912 | grad_norm 184.2 | lr 3.0e-04
+step 1400 | loss nan | grad_norm nan | lr 3.0e-04
+{"schema":"hpclab.metrics/v1","step":1400,"total_steps":20000,"split":"train","time":1790500200.0,"metrics":{"loss":null,"lr":0.0003},"nonfinite":{"loss":"nan"}}
+step 1500 | loss nan | grad_norm nan | lr 3.0e-04

@@ -23,8 +23,10 @@ htmlcov/
 *.db-wal
 *.db-shm
 evidence/
+!tests/evidence/
 hpclab-home*/
 
 # Scratch
 /tmp/
 *.log
+!tests/fixtures/logs/*.log

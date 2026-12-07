@@ -1,0 +1,8 @@
+Traceback (most recent call last):
+  File "/hai/scratch/alice/hpclab/attempts/att_01J8ZK3Q7M/work/train.py", line 88, in <module>
+    tokenizer = AutoTokenizer.from_pretrained(cfg.model)
+  File "/hai/scratch/alice/venvs/llm/lib/python3.12/site-packages/transformers/models/auto/tokenization_auto.py", line 963, in from_pretrained
+    tokenizer_config = get_tokenizer_config(pretrained_model_name_or_path, **kwargs)
+  File "/hai/scratch/alice/venvs/llm/lib/python3.12/site-packages/huggingface_hub/file_download.py", line 1717, in _chmod_and_move
+    shutil.move(str(src), str(dst))
+OSError: [Errno 122] Disk quota exceeded: '/hai/users/alice/.cache/huggingface/hub/models--meta-llama--Llama-3.1-8B/blobs/tmp8x3k2l'

@@ -1,0 +1,15 @@
+Traceback (most recent call last):
+  File "/hai/scratch/alice/venvs/llm/lib/python3.12/site-packages/torch/serialization.py", line 944, in save
+    _save(obj, opened_zipfile, pickle_module, pickle_protocol, _disable_byteorder_record)
+RuntimeError: [enforce fail at inline_container.cc:626] . unexpected pos 2471755904 vs 2471755792
+
+During handling of the above exception, another exception occurred:
+
+Traceback (most recent call last):
+  File "/hai/scratch/alice/hpclab/attempts/att_01J8ZK3Q7M/work/train.py", line 250, in <module>
+    torch.save(state, ckpt_path)
+  File "/hai/scratch/alice/venvs/llm/lib/python3.12/site-packages/torch/serialization.py", line 943, in save
+    with _open_zipfile_writer(f) as opened_zipfile:
+  File "/hai/scratch/alice/venvs/llm/lib/python3.12/site-packages/torch/serialization.py", line 784, in __exit__
+    self.file_like.write_end_of_file()
+RuntimeError: [enforce fail at inline_container.cc:810] . PytorchStreamWriter failed writing file data/57: file write failed

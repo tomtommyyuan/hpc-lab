@@ -1,0 +1,8 @@
+Traceback (most recent call last):
+  File "/hai/scratch/alice/hpclab/attempts/att_01J8ZK3Q7M/work/train.py", line 120, in <module>
+    state = torch.load(args.resume, map_location="cpu")
+  File "/hai/scratch/alice/venvs/llm/lib/python3.12/site-packages/torch/serialization.py", line 1319, in load
+    with _open_zipfile_reader(opened_file) as opened_zipfile:
+  File "/hai/scratch/alice/venvs/llm/lib/python3.12/site-packages/torch/serialization.py", line 659, in __init__
+    super().__init__(torch._C.PyTorchFileReader(name_or_buffer))
+RuntimeError: PytorchStreamReader failed reading zip archive: failed finding central directory

@@ -1,0 +1,28 @@
+[rank1]:[E927 10:15:42.123456789 ProcessGroupNCCL.cpp:616] [Rank 1] Watchdog caught collective operation timeout: WorkNCCL(SeqNum=48213, OpType=ALLREDUCE, NumelIn=1, NumelOut=1, Timeout(ms)=600000) ran for 600043 milliseconds before timing out.
+[rank1]:[E927 10:15:42.124051234 ProcessGroupNCCL.cpp:1785] [PG ID 0 PG GUID 0(default_pg) Rank 1] Exception (either an error or timeout) detected by watchdog at work: 48213, last enqueued NCCL work: 48213, last completed NCCL work: 48212.
+[rank1]:[E927 10:15:42.124090120 ProcessGroupNCCL.cpp:630] [Rank 1] Some NCCL operations have failed or timed out. Due to the asynchronous nature of CUDA kernels, subsequent GPU operations might run on corrupted/incomplete data.
+[rank1]:[E927 10:15:42.124101201 ProcessGroupNCCL.cpp:636] [Rank 1] To avoid data inconsistency, we are taking the entire process down.
+[rank1]:[E927 10:15:42.125211002 ProcessGroupNCCL.cpp:1595] [PG ID 0 PG GUID 0(default_pg) Rank 1] Process group watchdog thread terminated with exception: [Rank 1] Watchdog caught collective operation timeout: WorkNCCL(SeqNum=48213, OpType=ALLREDUCE, NumelIn=1, NumelOut=1, Timeout(ms)=600000) ran for 600043 milliseconds before timing out.
+terminate called after throwing an instance of 'c10::DistBackendError'
+  what():  [PG ID 0 PG GUID 0(default_pg) Rank 1] Process group watchdog thread terminated with exception: [Rank 1] Watchdog caught collective operation timeout: WorkNCCL(SeqNum=48213, OpType=ALLREDUCE, NumelIn=1, NumelOut=1, Timeout(ms)=600000) ran for 600043 milliseconds before timing out.
+W0927 10:15:45.001000 139 torch/distributed/elastic/multiprocessing/api.py:897] Sending process 1234 closing signal SIGTERM
+E0927 10:15:46.002000 139 torch/distributed/elastic/multiprocessing/api.py:869] failed (exitcode: -6) local_rank: 1 (pid: 1235) of binary: /hai/scratch/alice/venvs/llm/bin/python
+Traceback (most recent call last):
+  File "/hai/scratch/alice/venvs/llm/bin/torchrun", line 10, in <module>
+    sys.exit(main())
+             ^^^^^^
+  File "/hai/scratch/alice/venvs/llm/lib/python3.12/site-packages/torch/distributed/launcher/api.py", line 270, in launch_agent
+    raise ChildFailedError(
+torch.distributed.elastic.multiprocessing.errors.ChildFailedError: 
+============================================================
+train.py FAILED
+------------------------------------------------------------
+Root Cause (first observed failure):
+[1]:
+  time      : 2026-09-27_10:15:45
+  host      : haic-hgx-3.stanford.edu
+  rank      : 1 (local_rank: 1)
+  exitcode  : -6 (pid: 1235)
+  error_file: <N/A>
+  traceback : Signal 6 (SIGABRT) received by PID 1235
+============================================================

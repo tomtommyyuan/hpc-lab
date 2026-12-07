@@ -1,0 +1,12 @@
+Traceback (most recent call last):
+  File "/hai/scratch/alice/venvs/llm/lib/python3.12/site-packages/urllib3/connection.py", line 198, in _new_conn
+    sock = connection.create_connection(
+socket.gaierror: [Errno -3] Temporary failure in name resolution
+requests.exceptions.ConnectionError: (MaxRetryError("HTTPSConnectionPool(host='huggingface.co', port=443): Max retries exceeded with url: /meta-llama/Llama-3.1-8B/resolve/main/config.json (Caused by NameResolutionError(\"<urllib3.connection.HTTPSConnection object at 0x7f3a2c1b9d50>: Failed to resolve 'huggingface.co' ([Errno -3] Temporary failure in name resolution)\"))"), '(Request ID: 4b1c0c1e-9f5e-4c5a-8e2a-6a0f2c9d1e77)')
+Traceback (most recent call last):
+  File "/hai/scratch/alice/hpclab/attempts/att_01J8ZK3Q7M/work/train.py", line 40, in <module>
+    model = AutoModelForCausalLM.from_pretrained("meta-llama/Llama-3.1-8B")
+  File "/hai/scratch/alice/venvs/llm/lib/python3.12/site-packages/transformers/utils/hub.py", line 446, in cached_files
+    raise OSError(
+OSError: We couldn't connect to 'https://huggingface.co' to load this file, couldn't find it in the cached files and it looks like meta-llama/Llama-3.1-8B is not the path to a directory containing a file named config.json.
+Checkout your internet connection or see how to run the library in offline mode at 'https://huggingface.co/docs/transformers/installation#offline-mode'.

@@ -1,0 +1,4 @@
+step 100 | loss 6.912 | scale 65536
+step 110 | loss inf | scale 32768
+step 120 | loss 6.101 | scale 32768
+step 130 | loss 5.884 | scale 32768

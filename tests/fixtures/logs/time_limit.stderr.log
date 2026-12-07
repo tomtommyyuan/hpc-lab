@@ -1,0 +1,9 @@
+slurmstepd: error: *** JOB 4471900 ON haic-hgx-4 CANCELLED AT 2026-09-27T14:00:12 DUE TO TIME LIMIT ***
+W0927 14:00:12.345000 139 torch/distributed/elastic/agent/server/api.py:704] Received Signals.SIGTERM death signal, shutting down workers
+W0927 14:00:12.346000 139 torch/distributed/elastic/multiprocessing/api.py:897] Sending process 5679 closing signal SIGTERM
+Traceback (most recent call last):
+  File "/hai/scratch/alice/venvs/llm/bin/torchrun", line 10, in <module>
+    sys.exit(main())
+  File "/hai/scratch/alice/venvs/llm/lib/python3.12/site-packages/torch/distributed/elastic/multiprocessing/api.py", line 84, in _terminate_process_handler
+    raise SignalException(f"Process {os.getpid()} got signal: {sigval}", sigval=sigval)
+torch.distributed.elastic.multiprocessing.api.SignalException: Process 5678 got signal: 15
