@@ -71,7 +71,7 @@ from hpclab.domain.states import (
 )
 from hpclab.profiles.schema import ResolvedCluster
 from hpclab.services.context import ServiceContext
-from hpclab.services.diagnosis import AttemptFacts, Diagnosis, diagnose
+from hpclab.services.diagnosis import AttemptFacts, Diagnosis, checkpoint_was_requested, diagnose
 from hpclab.services.health import Health, health_from
 from hpclab.services.jobscript import (
     DUPLICATE_MARKER,
@@ -2150,6 +2150,7 @@ def attempt_facts(
         "missing_outputs": tuple(missing[:50]),
         "result_state": attempt.get("result_state"),
         "previous_codes": tuple(previous),
+        "checkpoint_requested": checkpoint_was_requested(attempt),
     }
     fields.update(overrides or {})
     return AttemptFacts.model_validate(fields)

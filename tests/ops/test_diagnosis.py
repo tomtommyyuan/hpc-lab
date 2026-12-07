@@ -22,6 +22,7 @@ from hpclab.services.diagnosis import (
     AttemptFacts,
     Diagnosis,
     DiagnosisItem,
+    checkpoint_was_requested,
     diagnose,
     normalize_error_line,
     redact_secrets,
@@ -816,6 +817,43 @@ def test_checkpoint_and_exit_on_warning_signal_is_a_planned_stop_to_resume() -> 
     assert "SIGUSR1" in item.explanation
     assert "killed_signal" not in d.codes()
     ResourceSpec(**resource_patch_from_hint(item.resource_hint))
+
+
+def test_requested_checkpoint_is_a_requested_pause_not_a_timeout() -> None:
+    # Real-cluster trial: run_cancel(mode='request_checkpoint') with 27 of 30 minutes left was
+    # reported as "Stopped on the walltime warning signal" with a time=00:45:00 hint.
+    d = run(
+        WARNING_SIGNAL_LOG,
+        scheduler_state="FAILED",
+        exit_code=138,
+        app_state="killed",
+        elapsed_s=155,
+        time_limit_s=1800,
+        checkpoint_available=True,
+        checkpoint_requested=True,
+    )
+    item = d.items[0]
+    assert item.code == "cancelled", d.codes()
+    assert item.suggested_strategies == ["resume"]
+    assert not item.resource_hint
+    assert "checkpoint request" in item.title and "walltime" not in item.title
+    assert "timeout" not in d.codes()
+    no_ckpt = run(
+        WARNING_SIGNAL_LOG,
+        scheduler_state="FAILED",
+        exit_code=138,
+        checkpoint_available=False,
+        checkpoint_requested=True,
+    )
+    assert no_ckpt.items[0].suggested_strategies == ["fix_code"]
+
+
+def test_checkpoint_was_requested_reads_the_ledger_row() -> None:
+    assert checkpoint_was_requested({"cancel_mode": "request_checkpoint", "cancel_state": "confirmed"})
+    assert checkpoint_was_requested({"cancel_mode": "request_checkpoint", "cancel_state": "sent"})
+    assert not checkpoint_was_requested({"cancel_mode": "request_checkpoint", "cancel_state": "failed"})
+    assert not checkpoint_was_requested({"cancel_mode": "cancel", "cancel_state": "confirmed"})
+    assert not checkpoint_was_requested({})
 
 
 def test_warning_signal_from_exit_code_alone() -> None:
