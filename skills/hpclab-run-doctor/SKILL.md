@@ -32,6 +32,15 @@ Each tool result ends with `Next:` suggestions carrying the exact ids — prefer
 | `E` (`COMPLETED`, evaluation pending) | Slurm exited 0; outputs are being checked or the automatic evaluation has not run yet. **Not a failure.** | Check again shortly; if it stays `E`, `evaluation_collect(run_set_ref=..., idempotency_key=...)`. Never recover or resubmit it. |
 | `C!` (`COMPLETED`, bad result) | Slurm exited 0 but the declared outputs are incomplete/invalid, or the latest evaluation is partial/invalid. | `artifacts_list(attempt_id=...)`; it's usually a wrong output path, a crash after the last eval, or a metric the evaluator cannot find. |
 
+An uncertain submission stays on record after it is resolved, so "what happened to this job?" has
+an answer later. `runs_list` reports `uncertain_submissions`, `reconciled` and a one-line
+`submission_note` (the "uncertain submissions: …" line of its text). `run_inspect` gives, per attempt,
+`uncertain_outcome` (`pending`; `reconciled` = hpclab matched the one job itself, nothing was
+resubmitted; `bind_job` / `abandon` = a human decided; `not_submitted` = sbatch proved to have refused;
+`unknown` = the event log cannot say), `uncertain_s` (how long), `matched_by` (e.g. `receipt+sacct`)
+and `match_evidence` (the matched job's name, owner, submit time and each source's status). Quote
+them. `reconciled: null` or `unknown` means not known: never report it as reconciled or as none.
+
 ## Pending jobs
 
 `pending.category` from `run_inspect`:

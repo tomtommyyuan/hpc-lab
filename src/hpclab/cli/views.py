@@ -671,8 +671,22 @@ def render_runs(data: Mapping[str, Any]) -> RenderableType:
         )
     t = dyn_table(cols, body, keep=("label", "code", "run id"))
     parts: list[RenderableType] = [t, counts_line(data.get("counts"), label="runs")]
+    parts.extend(submission_note_lines(data))
     parts.extend(foreign_lines(data.get("foreign_jobs") or []))
     return Group(*parts)
+
+
+def submission_note_lines(*sources: Mapping[str, Any] | None) -> list[Text]:
+    """The service's one-line history of uncertain submissions, from the first of ``sources``
+    (runs_list / workflow_get data) that has one; nothing when no submission was ever uncertain.
+    Dim once hpclab reconciled every one of them; anything else (still open, a human decision,
+    unknown) stands out."""
+    for data in sources:
+        if data and data.get("submission_note"):
+            total = data.get("uncertain_submissions")
+            settled = total is not None and data.get("reconciled") == total
+            return [T(f"uncertain submissions: {data['submission_note']}", "dim" if settled else "yellow")]
+    return []
 
 
 def foreign_lines(foreign: Sequence[Mapping[str, Any]]) -> list[Text]:
@@ -752,8 +766,11 @@ def render_grid(
             )
     rows = grid.get("rows") or []
     metric = grid.get("metric")
+    # the scope's history, not the grid's: a smoke run's lost reply is not a grid cell
+    uncertain = submission_note_lines(data, workflow)
     if not rows:
         parts.append(Text("no planned runs in this view", style="dim"))
+        parts.extend(uncertain)
         return Group(*parts)
     t = Table(header_style="bold", show_lines=False)
     row_axes = grid.get("row_axes") or []
@@ -809,6 +826,7 @@ def render_grid(
     if metric:
         parts.append(T(f"values: {metric} from the selected valid evaluation only (V cells)", "dim"))
     parts.append(counts_line(data.get("counts")))
+    parts.extend(uncertain)
     if problems:
         parts.append(Text("needs attention:", style="bold"))
         parts.extend(problems[:max_problems])
@@ -856,6 +874,7 @@ def render_workflow(data: Mapping[str, Any]) -> RenderableType:
     parts.append(counts_line(data.get("codes"), label="cells"))
     if data.get("counts"):
         parts.append(kv("cell states", ", ".join(f"{k}={v}" for k, v in data["counts"].items() if v)))
+    parts.extend(submission_note_lines(data))
     b = data.get("budget") or {}
     if b:
         line = kv(
@@ -970,16 +989,29 @@ def submission_unresolved(attempt: Mapping[str, Any]) -> bool:
     return attempt.get("phase") in UNRESOLVED_PHASES
 
 
+_UNCERTAIN_ENDED = {
+    "bind_job": "bound to a job by a human, not matched by hpclab",
+    "abandon": "abandoned by a human, no job bound",
+    "not_submitted": "proven not submitted, sbatch refused it",
+    "unknown": "the event log does not say how it was resolved: unknown",
+}
+
+
 def uncertainty_line(attempt: Mapping[str, Any]) -> Text:
     """The submission-uncertainty note: a warning while unresolved, history once resolved.
 
     ``uncertain_since`` is kept after reconciliation (or a human resolution) for the audit
-    trail, so the phase decides whether the uncertainty is still live.
+    trail, so the phase decides whether the uncertainty is still live. Resolved, it says how
+    long it took, who resolved it (``uncertain_outcome``: hpclab itself or a human) and, on a
+    second line, the evidence the job was matched on - when the controller reports them.
     """
     since = attempt.get("uncertain_since")
+    took = attempt.get("uncertain_s")
+    known = isinstance(took, (int, float)) and not isinstance(took, bool)
     if submission_unresolved(attempt):
         return T(
-            f"submission outcome uncertain since {since}: hpclab is reconciling and will never resubmit on its own",
+            f"submission outcome uncertain since {since}{f' ({dur(took)} so far)' if known else ''}: "
+            "hpclab is reconciling and will never resubmit on its own",
             "bold magenta",
         )
     job_id = (attempt.get("job") or {}).get("job_id")
@@ -989,7 +1021,20 @@ def uncertainty_line(attempt: Mapping[str, Any]) -> Text:
             until += f" at {attempt['identified_at']}"
     else:
         until = f"until resolved ({attempt.get('resolution') or attempt.get('phase')})"
-    return T(f"submission was uncertain from {since} {until}", "dim")
+    text = f"submission was uncertain from {since} {until}" + (f", {dur(took)} later" if known else "")
+    outcome = attempt.get("uncertain_outcome")
+    if outcome == "reconciled":
+        by = str(attempt.get("matched_by") or "?")
+        how = "the late sbatch reply" if by == "sbatch_reply" else by.replace("+", " + ")
+        text += f" — reconciled by hpclab without resubmitting (matched by {how})"
+    elif outcome in _UNCERTAIN_ENDED:
+        text += f" — {_UNCERTAIN_ENDED[outcome]}"
+    if job_id and attempt.get("phase") == "abandoned":
+        text += f"; later abandoned by a human ({attempt.get('resolution') or 'no reason recorded'})"
+    line = T(text, "yellow" if outcome == "unknown" else "dim")
+    if attempt.get("match_evidence"):
+        line.append(f"\n  evidence: {attempt['match_evidence']}", style="dim")
+    return line
 
 
 def render_inspect(data: Mapping[str, Any]) -> RenderableType:
@@ -1128,8 +1173,10 @@ def render_inspect(data: Mapping[str, Any]) -> RenderableType:
                     + (f" · {fa['reason']}" if fa.get("reason") else ""),
                 )
             )
-        if fa.get("uncertain_since"):
-            parts.append(uncertainty_line(fa))
+        for a in attempts:  # history of every attempt; the focus attempt needs no prefix
+            if a.get("uncertain_since"):
+                line = uncertainty_line(a)
+                parts.append(line if a is fa else Text.assemble(T(f"attempt #{a.get('seq')}: ", "dim"), line))
     else:
         parts.append(T("no attempts yet (the run was never submitted)", "dim"))
     pending = data.get("pending")

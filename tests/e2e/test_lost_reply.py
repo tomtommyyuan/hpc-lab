@@ -5,16 +5,102 @@ not claim success, the attempt must be reconciled to exactly the one job Slurm a
 idempotency key must replay the same receipt, a second submit of the run must be refused
 (single execution claim), and the run must still flow through logs, automatic evaluation and
 evidence export like any other.
+
+And it must stay on record: once reconciled the attempt looks like any other, so the workflow
+and run summaries keep saying that a submission was uncertain and how its job was matched
+(found while recording the demo, where the agent reported "uncertain submissions: none").
 """
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 from e2e_support import Lab
+from rich.console import Console
 
-pytestmark = [pytest.mark.sim, pytest.mark.slow, pytest.mark.timeout(120)]
+from hpclab.cli import views
+from hpclab.mcp.server import render_text
+
+pytestmark = [pytest.mark.sim]
 
 
+def _printed(renderable: Any) -> str:
+    """What the CLI prints for a view, with line wraps and table padding collapsed."""
+    console = Console(width=200, record=True, highlight=False)
+    console.print(renderable)
+    return " ".join(console.export_text().split())
+
+
+def test_a_reconciled_lost_reply_stays_in_the_workflow_and_run_summaries(lab: Lab) -> None:
+    prep = lab.prepare(lab.spec(matrix={"method": ["baseline"]}, seeds=[1]))  # smoke gate + one main run
+    lab.sim.set_faults(sbatch_lose_reply=1)  # consumed by the first sbatch: the smoke run's
+    wid = lab.call(
+        "workflow_submit", idempotency_key=lab.key("wf"), plan_id=prep["plan_id"], plan_hash=prep["plan_hash"]
+    )["workflow_id"]
+
+    # while the reply is missing nothing may call the submission reconciled; then hpclab binds the job
+    seen: list[tuple[Any, Any]] = []
+
+    def reconciled() -> dict[str, Any] | None:
+        w = lab.workflow(wid)
+        seen.append((w["uncertain_submissions"], w["reconciled"]))
+        return w if w["reconciled"] else None
+
+    wf = lab.wait(reconciled, timeout=30, what="the lost reply to be reconciled", interval=0.2)
+    assert set(seen) <= {(0, 0), (1, 0), (1, 1)}, seen
+    (smoke,) = lab.attempts("r.kind = 'smoke'")
+    job, aid = smoke["job_id"], smoke["attempt_id"]
+    # ground truth: Slurm accepted exactly one job for the attempt - reconciled, never resubmitted
+    assert [str(j["job_id"]) for j in lab.sim.jobs() if j["name"] == smoke["job_name"]] == [job]
+    assert lab.sim.faults().sbatch_lose_reply == 0
+
+    assert (wf["uncertain_submissions"], wf["reconciled"], wf["uncertain_attempt_ids"]) == (1, 1, [aid])
+    note = wf["submission_note"]
+    assert note.startswith(
+        f"1 submission was uncertain and reconciled by hpclab without resubmitting (job {job} from receipt + "
+    ), note
+    assert note.endswith(f", run {smoke['label']})"), note
+
+    # run_inspect: that it was uncertain, for how long, and the evidence the job was matched on
+    inspected = lab.ok("run_inspect", attempt_id=aid)
+    (view,) = inspected["data"]["attempts"]
+    assert view["uncertain_outcome"] == "reconciled" and view["resolution"] is None
+    assert view["matched_by"] in ("receipt+squeue", "receipt+sacct")
+    assert 0 < view["uncertain_s"] < 20
+    evidence = view["match_evidence"]
+    assert evidence.startswith(
+        f"job {job}: the only job found carrying this attempt's token (name {smoke['job_name']}, owner "
+    ), evidence
+    assert "named by the on-cluster receipt" in evidence and "sources: receipt ok" in evidence
+    assert f"evidence: {evidence}" in render_text("run_inspect", inspected, {"attempt_id": aid})
+    assert f"evidence: {evidence}" in _printed(views.render_inspect(inspected["data"]))
+
+    # ... and it is still there when the sweep is done, in everything an agent or a person reads
+    done = lab.wait_workflow(wid, timeout=60)
+    assert (done["uncertain_submissions"], done["reconciled"], done["submission_note"]) == (1, 1, note)
+    assert done["codes"].get("U") is None  # nothing is uncertain now: only the summary remembers
+    line = f"uncertain submissions: {note}"
+    for args in (
+        {"workflow_id": wid},
+        {"workflow_id": wid, "view": "grid"},
+        {"experiment_id": prep["experiment_id"]},
+    ):
+        env = lab.ok("runs_list", **args)
+        data = env["data"]
+        counts = (data["uncertain_submissions"], data["reconciled"], data["submission_note"])
+        assert counts == (1, 1, note), args
+        # the history was readable: no incomplete 'events' source
+        assert not [s for s in (env.get("coverage") or {}).get("sources") or [] if s["name"] == "events"]
+        text = render_text("runs_list", env, args)  # what an MCP client shows the agent
+        assert text.splitlines()[1] == line, text
+        view_of = views.render_grid if args.get("view") == "grid" else views.render_runs
+        assert line in _printed(view_of(data)), args
+    assert line in _printed(views.render_workflow(done))
+
+
+@pytest.mark.slow
+@pytest.mark.timeout(120)
 def test_lost_sbatch_reply_single_run(lab: Lab) -> None:
     spec = lab.spec(matrix={"method": ["baseline"]}, seeds=[1], smoke=None)
     prep = lab.prepare(spec)

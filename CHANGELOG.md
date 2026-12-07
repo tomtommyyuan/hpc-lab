@@ -9,6 +9,12 @@ compatibility).
 
 ### Added
 
+- **The history of uncertain submissions.** A lost `sbatch` reply that hpclab reconciled used to
+  leave no trace in the summaries, and an agent reported "no uncertain submissions". `runs_list`
+  and `workflow_get` now carry `uncertain_submissions`, `reconciled` and a one-line
+  `submission_note` naming each job and how it was matched. `run_inspect` gives the outcome,
+  duration and evidence for each attempt. The MCP text and the CLI views print the note. What
+  the event log cannot answer is reported as unknown, never as reconciled or as zero.
 - **Continuous integration.** GitHub Actions runs Ruff, mypy, the generated-docs check, the fast
   suite on Ubuntu and macOS, the simulator suite, and a clean install of the wheel followed by
   `hpclab demo --fast` on every pull request. A nightly workflow runs the full suite and the
