@@ -39,5 +39,8 @@ def cli(
     # wide, deterministic rendering (no wrapping of ids in assertions)
     monkeypatch.setattr(console, "_width", 200)
     monkeypatch.setattr(err_console, "_width", 200)
+    # An error line can carry the temporary home's path, and that path's length depends on the
+    # machine: at 200 columns one line wrapped between "Permission" and "denied" on a CI runner.
+    monkeypatch.setattr(err_console, "soft_wrap", True)
     yield harness
     STATE.json_output = False
