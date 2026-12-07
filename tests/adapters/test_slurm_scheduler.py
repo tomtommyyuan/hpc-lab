@@ -291,6 +291,28 @@ def test_submit_test_only_refusal_is_rejected(fake: FakeTransport, sched: SlurmS
     assert not isinstance(exc.value, ConnectionLost)  # a test-only call never queues anything
 
 
+def test_submit_test_only_allocation_failure_is_a_refusal(fake: FakeTransport, sched: SlurmScheduler) -> None:
+    # Slurm 25.11 on a site that requires --account: --test-only prints no "Batch job
+    # submission failed" line, only slurm_perror's "allocation failure: ...". It used to read as
+    # "could not be evaluated" (an info finding nobody saw), and the real submission was refused.
+    fake.on(
+        "run_script",
+        frame(1),
+        stderr=(
+            "sbatch: error: You must specify --account=yourgroup in your srun/sbatch for the job to start\n"
+            "allocation failure: Invalid account or account/partition combination specified\n"
+        ),
+    )
+    with pytest.raises(SubmissionRejected) as exc:
+        sched.submit("job.sbatch", workdir="/w", test_only=True)
+    assert exc.value.details["reason_code"] == "invalid_account"
+    assert "You must specify --account" in exc.value.message and "Invalid account" in exc.value.message
+    fake.on("run_script", frame(1), stderr="allocation failure: Socket timed out on send/recv operation\n")
+    with pytest.raises(TransportError) as exc2:
+        sched.submit("job.sbatch", workdir="/w", test_only=True)
+    assert not isinstance(exc2.value, SubmissionRejected)  # the controller never answered
+
+
 @pytest.mark.parametrize("test_only", [False, True])
 def test_submit_client_side_option_error_is_a_definite_refusal(
     fake: FakeTransport, sched: SlurmScheduler, test_only: bool
