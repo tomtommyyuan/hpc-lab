@@ -29,6 +29,10 @@ compatibility).
   fixed it. With the same Python and the same hpclab, 7 of 82 demo runs stalled on 3.51.0 and
   none of 82 on 3.51.2. The controller logs a warning at start, and `hpclab status` lists the
   problem and what to do about it.
+- **Release workflow.** Publishing a GitHub release builds the wheel and the sdist, runs the
+  wheel in an empty environment, attaches both files to the release and uploads them to PyPI
+  through Trusted Publishing, with no token in the repository. The setup on PyPI, which only
+  the project owner can do, is in CONTRIBUTING.md.
 
 ### Fixed
 

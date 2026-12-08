@@ -1,0 +1,87 @@
+# Builds the wheel and the sdist of a release, runs the wheel in an empty environment, attaches
+# both files to the GitHub release and publishes them to PyPI. PyPI trusts this workflow through
+# Trusted Publishing, so there is no token in the repository. The one-time setup is in
+# CONTRIBUTING.md, "Releasing".
+name: Release
+
+on:
+  release:
+    types: [published]
+  # A change to this file or to the packaging metadata builds and checks, and publishes nothing.
+  pull_request:
+    paths: [".github/workflows/release.yml", "pyproject.toml"]
+  workflow_dispatch: # builds and checks, publishes nothing
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build and check the distributions
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.12"
+      - name: The release tag is v<version in pyproject.toml>
+        if: github.event_name == 'release'
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          version=$(uv run --no-project python -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])")
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::the release tag is $TAG, but pyproject.toml says version $version (expected tag v$version)"
+            exit 1
+          fi
+      - run: uv build
+      - name: Install the wheel into an empty environment
+        run: |
+          uv venv "$RUNNER_TEMP/clean" --python 3.12
+          uv pip install --python "$RUNNER_TEMP/clean/bin/python" dist/*.whl
+      - name: Run the installed command outside the checkout
+        working-directory: ${{ runner.temp }}
+        run: |
+          "$RUNNER_TEMP/clean/bin/hpclab" --version
+          "$RUNNER_TEMP/clean/bin/hpclab" demo --fast
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  github-release:
+    name: Attach the files to the GitHub release
+    needs: build
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist
+      - name: Upload the wheel and the sdist
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" dist/* --clobber --repo "$GITHUB_REPOSITORY"
+
+  pypi:
+    name: Publish to PyPI
+    needs: build
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: pypi
+    permissions:
+      id-token: write # the short-lived identity token that PyPI exchanges for an upload token
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@release/v1
