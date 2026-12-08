@@ -44,6 +44,10 @@ compatibility).
 - **Shell fallback on uutils coreutils.** On a login node without Python, `mkdir -p` over an
   existing file surfaced as a generic I/O error where coreutils is uutils (Ubuntu 25.10 and
   later), because its message reads "Already exists". It is a `FileExistsError` again.
+- **Multi-node plans without a warning.** `resources.nodes` accepts up to 64, but hpclab has
+  only been run with single-node jobs and `prepare` said nothing. It warns now (`multi_node`):
+  the environment guard and GPU telemetry cover the first node, and the checkpoint signal
+  reaches the other nodes only through the launcher.
 - **Onboarding on preemptible partitions.** `hpclab onboard` was refused on preemptible
   partitions, often the only ones a new user can reach. The smoke job keeps no state, so it is
   declared resumable.

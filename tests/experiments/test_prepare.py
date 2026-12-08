@@ -156,6 +156,7 @@ def test_validation_findings_have_contract_shape(lab: Lab) -> None:
         "evaluation_output_declared",
         "preemptible_gate",
         "walltime_signal",
+        "multi_node",
         "budget",
         "lockfiles_present",
         "inputs_pinning",
