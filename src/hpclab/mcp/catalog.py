@@ -3,9 +3,11 @@
 Input schemas are derived from the service function signatures (via the registry) and
 enriched here: ``ToolSpec.params`` documents every top-level parameter and ``DEF_DOCS``
 documents the fields of nested objects (keyed by the pydantic model name that appears in the
-schema's ``$defs``). Output schemas are ``Envelope[<Data model>]``. Keeping the prose here (not
-in service docstrings) lets us tune what the model reads without touching service code; the
-tests in ``tests/mcp`` fail when a parameter or nested field is left undocumented.
+schema's ``$defs``). The models in ``FLAT_DEFS`` are not sent as a nested schema: their shape
+goes into the parameter's description on one line. Output schemas are
+``Envelope[<Data model>]``. Keeping the prose here (not in service docstrings) lets us tune what
+the model reads without touching service code; the tests in ``tests/mcp`` fail when a parameter
+or nested field is left undocumented, and when the catalog outgrows its context budget.
 
 Annotations are UI hints, never authorization (design §7): every mutation is still checked
 by the runtime (idempotency, execution claim, identity, budget).
@@ -30,8 +32,8 @@ class ToolSpec:
 
 
 _IDEM = (
-    "Your key for this request. Retrying with the same key and arguments (e.g. after a lost reply) returns "
-    "the original result; reusing it with other arguments is rejected. Use a new key for a new request."
+    "Your key for this request: a retry with the same key and arguments returns the original result, other "
+    "arguments with it are rejected. New request, new key."
 )
 TOOLS: list[ToolSpec] = [
     ToolSpec(
@@ -266,7 +268,7 @@ TOOLS: list[ToolSpec] = [
             "selector": 'Batch recovery over a workflow, e.g. {"workflow_id": "wf_...", "cells": "missing_valid"}; cells may also be {"diagnosis_in": ["node_fail"]} or {"run_ids": ["run_..."]}.',
             "strategy": "'retry', 'resume' or 'adjust_resources' (default: suggested by the diagnosis).",
             "checkpoint_ref": "Checkpoint artifact (id or hpclab://artifacts/<id>, role checkpoint) to resume from (default: the newest valid one of this run).",
-            "resource_patch": 'Resource changes for adjust_resources (or resume), e.g. {"mem": "16G"} or {"time": "12:00:00"}. Validated against partition limits.',
+            "resource_patch": 'Resource changes for adjust_resources (or resume), e.g. {"mem": "16G"} or {"time": "12:00:00"}; the keys of `resources` in the spec (mem per node, cpus per task, extra_sbatch: allow-listed #SBATCH flags). Validated against partition limits.',
         },
     ),
     ToolSpec(
@@ -355,7 +357,7 @@ TOOLS: list[ToolSpec] = [
             "planned_run_set_ref": "experiment_id, plan_id or workflow_id defining the planned denominator (usually the experiment_id).",
             "metric_names": "Metrics to compare, e.g. ['acc', 'loss'] (names from the evaluations / spec.comparison.metrics).",
             "expected_seeds": "Seeds the plan must contain, e.g. [1, 2, 3]; a mismatch with the plan is an error (guards against a wrong run set).",
-            "comparison_contract": "Override the spec's comparison contract: {treatment, invariants, baseline, metrics, pair_by_seed, ci_level, selection, attempt_selection, min_n, bold_rule}.",
+            "comparison_contract": "Override the spec's comparison contract (the keys of `comparison` in the spec). treatment: axes that may differ between groups, e.g. ['method']; invariants: what must match (default split, evaluator, dataset); baseline: the baseline group's treatment values, e.g. {\"method\": \"erm\"}. selection: the record a number comes from; rule final is the record marked final, best_by needs select_metric, select_split (not the report_split) and mode, at_step needs step. attempt_selection: which valid attempt of a run counts; min_n: included seeds a cell needs before its value is reported.",
             "evaluation_refs": "Use exactly these evaluation ids (e.g. from a custom evaluator) instead of the default selection.",
             "exclusions": "[{run_id, reason}] planned runs to exclude from the statistics; each is disclosed with its reason.",
             "idempotency_key": "Optional. " + _IDEM,
@@ -467,6 +469,13 @@ TOOLS: list[ToolSpec] = [
 
 TOOLS_BY_NAME: dict[str, ToolSpec] = {t.name: t for t in TOOLS}
 
+# Nested models advertised as a one-line shape in their parameter's description, not as a JSON
+# Schema in ``$defs`` (mcp/server.py does it). These two are the largest, and they repeat the
+# experiment spec: a comparison contract is the spec's ``comparison`` section and a resource patch
+# has the keys of its ``resources`` section, so the field names need no sentence each. What a name
+# does not say is in the parameter's description. The controller validates them as before.
+FLAT_DEFS = frozenset({"ComparisonContract", "ResourcePatch"})
+
 # Descriptions for fields of nested input objects, keyed by the model name in the schema's $defs.
 DEF_DOCS: dict[str, dict[str, str]] = {
     "CandidateShape": {
@@ -514,49 +523,9 @@ DEF_DOCS: dict[str, dict[str, str]] = {
     "RunIdsSelector": {
         "run_ids": "Run ids to select.",
     },
-    "ResourcePatch": {
-        "time": "New time limit, e.g. '12:00:00'.",
-        "mem": "New memory per node, e.g. '64G'.",
-        "gpus": "New GPU count.",
-        "gpu_type": "New GPU type.",
-        "partition": "New partition.",
-        "account": "New Slurm account.",
-        "qos": "New QoS.",
-        "cpus": "New CPUs per task.",
-        "nodes": "New node count.",
-        "ntasks_per_node": "New tasks per node.",
-        "exclude_nodes": "Nodes to avoid, e.g. ['node-12'].",
-        "constraint": "Slurm --constraint expression.",
-        "extra_sbatch": "Extra raw #SBATCH options.",
-    },
     "ByteRange": {
         "offset": "Start byte (default 0).",
         "length": "Number of bytes (capped by max_bytes).",
-    },
-    "ComparisonContract": {
-        "treatment": "Axes that may differ between groups, e.g. ['method'].",
-        "invariants": "Properties that must match across compared results (default split, evaluator, dataset).",
-        "baseline": 'Treatment values of the baseline group, e.g. {"method": "baseline"}.',
-        "metrics": "Metric declarations: [{name, higher_is_better, unit}].",
-        "pair_by_seed": "Pair differences by seed (default true).",
-        "ci_level": "Confidence level of intervals (default 0.95).",
-        "selection": "Which record a reported number comes from.",
-        "attempt_selection": "Which valid attempt of a run counts: latest_valid (default) or first_valid.",
-        "min_n": "Minimum included seeds per cell before a value is reported (default 1).",
-        "bold_rule": "'none' (default) or 'best_mean'.",
-    },
-    "MetricDecl": {
-        "name": "Metric name, e.g. 'acc'.",
-        "higher_is_better": "Direction of improvement.",
-        "unit": "Unit, e.g. 'fraction' or 'nats'.",
-    },
-    "SelectionRule": {
-        "rule": "'final' (the record marked final, default), 'last', 'best_by' (needs select_metric/select_split/mode) or 'at_step'.",
-        "select_metric": "Metric used to pick the record for best_by.",
-        "select_split": "Split used to pick the record for best_by (must differ from report_split).",
-        "mode": "'max' or 'min' for best_by.",
-        "step": "Step for at_step.",
-        "report_split": "Split whose values are reported.",
     },
     "ExclusionSpec": {
         "run_id": "Planned run to exclude.",

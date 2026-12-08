@@ -27,7 +27,7 @@ import logging
 import os
 import re
 import sys
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -44,7 +44,7 @@ from hpclab import __version__
 from hpclab.api.envelope import Envelope
 from hpclab.bundled import skill_text
 from hpclab.domain.errors import HpcLabError
-from hpclab.mcp.catalog import DEF_DOCS, SERVER_INSTRUCTIONS, TOOLS, TOOLS_BY_NAME, ToolSpec
+from hpclab.mcp.catalog import DEF_DOCS, FLAT_DEFS, SERVER_INSTRUCTIONS, TOOLS, TOOLS_BY_NAME, ToolSpec
 from hpclab.services.registry import Registry
 
 log = logging.getLogger("hpclab.mcp")
@@ -123,6 +123,121 @@ def _polish_properties(props: dict[str, Any], docs: dict[str, str]) -> None:
         props[name] = prop
 
 
+# The JSON Schema keywords a flattened model may use. ``_shape`` expresses each of them, except
+# ``title`` and ``description``: those are prose, kept out of the shape on purpose. A flattened model
+# that gains any other keyword fails a test in tests/mcp, so that a constraint cannot vanish from
+# what the agent reads without someone deciding so.
+SHAPE_KEYWORDS = frozenset(
+    {
+        "$defs",
+        "$ref",
+        "additionalProperties",
+        "anyOf",
+        "const",
+        "default",
+        "description",
+        "enum",
+        "items",
+        "maximum",
+        "minimum",
+        "properties",
+        "required",
+        "title",
+        "type",
+    }
+)
+
+
+def _is_union(schema: Mapping[str, Any], defs: Mapping[str, Any]) -> bool:
+    ref = schema.get("$ref")
+    if isinstance(ref, str):
+        return _is_union(defs[ref.rpartition("/")[2]], defs)
+    return len(schema.get("enum") or ()) > 1 or "anyOf" in schema or isinstance(schema.get("type"), list)
+
+
+def _shape(schema: Mapping[str, Any], defs: Mapping[str, Any]) -> str:
+    """A JSON Schema on one line, written like a TypeScript type: ``{key?: type, ...}`` (``?``
+    marks an optional key), ``type[]``, enum values in quotes joined by ``|``, ``integer 1..64``
+    for bounds and ``= value`` for a default."""
+    ref = schema.get("$ref")
+    if isinstance(ref, str):
+        return _shape(defs[ref.rpartition("/")[2]], defs)
+    kind = schema.get("type")
+    if "enum" in schema:
+        text = "|".join(json.dumps(v) for v in schema["enum"])
+    elif "const" in schema:
+        text = json.dumps(schema["const"])
+    elif isinstance(schema.get("anyOf"), list):
+        text = "|".join(_shape(s, defs) for s in schema["anyOf"])
+    elif isinstance(kind, list):
+        text = "|".join(kind)
+    elif kind == "array":
+        items = schema.get("items") or {}
+        item = _shape(items, defs)
+        text = f"({item})[]" if _is_union(items, defs) else f"{item}[]"
+    elif kind == "object":
+        props, extra = schema.get("properties"), schema.get("additionalProperties")
+        if isinstance(props, dict):
+            required = set(schema.get("required") or ())
+            keys = (f"{k}{'' if k in required else '?'}: {_shape(v, defs)}" for k, v in props.items())
+            text = "{" + ", ".join(keys) + "}"
+        elif isinstance(extra, dict):
+            text = "{[key]: " + _shape(extra, defs) + "}"
+        else:
+            text = "object"
+    else:
+        text = str(kind or "any")
+        low, high = schema.get("minimum"), schema.get("maximum")
+        if low is not None and high is not None:
+            text += f" {low}..{high}"
+        elif low is not None:
+            text += f" >={low}"
+        elif high is not None:
+            text += f" <={high}"
+    if schema.get("default") is not None:
+        text += f" = {json.dumps(schema['default'])}"
+    return text
+
+
+def _refs(node: Any) -> set[str]:
+    """Names of the ``$defs`` models a schema refers to directly."""
+    if isinstance(node, dict):
+        ref = node.get("$ref")
+        own = {ref.rpartition("/")[2]} if isinstance(ref, str) else set()
+        return own.union(*(_refs(v) for v in node.values()))
+    if isinstance(node, list):
+        return set().union(*(_refs(v) for v in node))
+    return set()
+
+
+def _flatten(schema: dict[str, Any]) -> None:
+    """Advertise each parameter whose model is in ``FLAT_DEFS`` as a plain object with the model's
+    shape in its description, then drop the ``$defs`` nothing refers to any more.
+
+    A nested JSON Schema costs several times the characters of its one-line shape, in every
+    session. Nothing is validated less: the controller parses the arguments with the same pydantic
+    model either way and answers ``invalid_argument`` naming the field.
+    """
+    defs: dict[str, Any] = schema.get("$defs") or {}
+    for prop in (schema.get("properties") or {}).values():
+        name = str(prop.get("$ref") or "").rpartition("/")[2]
+        if name in FLAT_DEFS:
+            doc = str(prop.get("description") or "")
+            shape = _shape(defs[name], defs)
+            prop.clear()
+            prop.update({"type": "object", "description": f"{doc} Keys: {shape}".strip()})
+    keep: set[str] = set()
+    todo = _refs(schema.get("properties"))
+    while todo:
+        name = todo.pop()
+        keep.add(name)
+        todo |= _refs(defs.get(name)) - keep
+    if keep:
+        schema["$defs"] = {name: d for name, d in defs.items() if name in keep}
+    else:
+        schema.pop("$defs", None)
+
+
 def input_schema(spec: ToolSpec, registry: Registry) -> dict[str, Any]:
     method = registry.get(spec.method)
     schema = copy.deepcopy(method.params_model.model_json_schema())
@@ -131,6 +246,7 @@ def input_schema(spec: ToolSpec, registry: Registry) -> dict[str, Any]:
         if isinstance(def_schema, dict) and isinstance(def_schema.get("properties"), dict):
             _polish_properties(def_schema["properties"], DEF_DOCS.get(def_name, {}))
     _compact_schema(schema)
+    _flatten(schema)
     schema["additionalProperties"] = False
     return schema
 
