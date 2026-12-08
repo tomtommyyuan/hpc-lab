@@ -277,6 +277,10 @@ written to: ./evidence
 └───────────────┴───────┴─────────────────────┴─────────┘
 ```
 
+With `--format md,latex,csv,json,html` the bundle also holds `report.html`: the same table, every
+gap and the chain behind each cell on one self-contained page, for a reader without hpclab
+([for PIs](for-pis.md#the-evidence-report-in-a-browser-reporthtml)).
+
 `table.tex` (booktabs) tags every number so it stays verifiable; the preamble line makes the
 macro print only the value:
 

@@ -131,13 +131,13 @@ and the test suite carry that burden.
 
 ### Test suite
 
-4,049 tests (`uv run pytest --co | tail -1`): 118 are marked `sim` (real local
+4,318 tests (`uv run pytest --co | tail -1`): 120 are marked `sim` (real local
 processes through the simulator), 19 of which are also `slow`. They include the state-machine
 invariants, controller crashes at each step of a submission, parsers against recorded real Slurm
 output (`tests/fixtures/slurm`), MCP contract tests (every parameter and nested field
 documented), end-to-end CLI runs, and checks that these docs stay true (generated references
 fresh, links and `hpclab` commands valid, no personal data). The fast subset
-(`-m "not sim and not slow"`, 3,931 tests) passes in under 3 minutes on the machine above.
+(`-m "not sim and not slow"`, 4,198 tests) passes in under 3 minutes on the machine above.
 
 ### What has not been measured yet
 

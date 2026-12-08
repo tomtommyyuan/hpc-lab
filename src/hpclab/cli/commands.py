@@ -2041,12 +2041,12 @@ def _formats(text: str | None) -> list[str] | None:
     items = csv_list(text)
     if not items:
         return None
-    alias = {"tex": "latex", "markdown": "md", "latex": "latex", "md": "md", "csv": "csv", "json": "json"}
+    alias = {"tex": "latex", "markdown": "md"} | {f: f for f in ("md", "latex", "csv", "json", "html")}
     result = []
     for f in items:
         key = f.lower()
         if key not in alias:
-            raise usage_error(f"unknown format {f!r} (md, latex, csv, json)")
+            raise usage_error(f"unknown format {f!r} (md, latex, csv, json, html)")
         if alias[key] not in result:
             result.append(alias[key])
     return result
@@ -2071,7 +2071,9 @@ def export(
         list[str] | None,
         typer.Option("--metric", "-m", help="With --experiment: metrics (default: the spec's)."),
     ] = None,
-    formats: Annotated[str | None, typer.Option("--format", help="md,latex,csv,json (default: all).")] = None,
+    formats: Annotated[
+        str | None, typer.Option("--format", help="md,latex,csv,json,html (default: all but html).")
+    ] = None,
     purpose: Annotated[
         str | None, typer.Option("--purpose", help="What the table is for, e.g. 'Table 2, NeurIPS draft'.")
     ] = None,
@@ -2079,7 +2081,7 @@ def export(
         bool, typer.Option("--overwrite", help="Replace files with different content.")
     ] = False,
 ) -> None:
-    """Evidence bundle (Markdown summary, LaTeX, CSV, JSON manifest) written to --out."""
+    """Evidence bundle (Markdown summary, LaTeX, CSV, JSON manifest, optional HTML report) written to --out."""
     if bundle is not None:
         if comparison or experiment:
             raise usage_error("--bundle writes an existing bundle: give no comparison id or --experiment")

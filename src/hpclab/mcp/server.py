@@ -2195,7 +2195,8 @@ RESOURCES: list[ResourceRoute] = [
     ResourceRoute(
         "hpclab://evidence/{bundle_id}/{file}",
         "evidence-file",
-        "One evidence file: summary.md, table.tex, table.csv or manifest.json.",
+        "One evidence file: summary.md, table.tex, table.csv, manifest.json or (when exported with the "
+        "html format) report.html.",
         "evidence_get",
         lambda m: {"bundle_id": m["bundle_id"], "file": m["file"], "max_bytes": 65536},
         "text/plain",
@@ -2224,6 +2225,7 @@ _MIME_BY_SUFFIX = {
     ".tex": "application/x-tex",
     ".csv": "text/csv",
     ".json": "application/json",
+    ".html": "text/html",
 }
 
 
@@ -2247,13 +2249,15 @@ def _truncation_note(route: ResourceRoute, data: dict[str, Any]) -> str:
     if not data.get("truncated"):
         return ""
     size = data.get("size") or data.get("script_bytes")
+    note = f"[hpclab: truncated — this is the first part of {size} bytes]"
+    name = str(data.get("file") or "")
     if route.mime_type == "text/x-shellscript":
-        prefix = "# "
-    elif str(data.get("file") or "").endswith(".tex"):
-        prefix = "% "
-    else:
-        prefix = ""
-    return f"\n{prefix}[hpclab: truncated — this is the first part of {size} bytes]\n"
+        note = f"# {note}"
+    elif name.endswith(".tex"):
+        note = f"% {note}"
+    elif name.endswith(".html"):
+        note = f"<!-- {note} -->"
+    return f"\n{note}\n"
 
 
 # ---------------------------------------------------------------------------

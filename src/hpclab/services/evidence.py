@@ -22,10 +22,12 @@ archived comparison, plus evidence-only keys the renderers ignore:
   so every footnoted seed can be explained.
 * ``table`` — the LaTeX display options (decimals, scale, spread) the verifier needs for rounding.
 
-Files (``summary.md``, ``table.tex``, ``table.csv``, ``manifest.json``) are stored in the ledger
-(``evidence_bundles``) and served as resources ``hpclab://evidence/<id>/<file>``; the CLI writes
-them to a caller-chosen directory with :func:`evidence_write`. An incomplete comparison still
-exports — with ``coverage.complete=False``, warnings, and every gap listed in every format.
+Files (``summary.md``, ``table.tex``, ``table.csv``, ``manifest.json`` and, when ``html`` is
+asked for, ``report.html``: the page of :mod:`hpclab.services.render_html` for a reader without
+hpclab) are stored in the ledger (``evidence_bundles``) and served as resources
+``hpclab://evidence/<id>/<file>``; the CLI writes them to a caller-chosen directory with
+:func:`evidence_write`. An incomplete comparison still exports — with ``coverage.complete=False``,
+warnings, and every gap listed in every format.
 """
 
 from __future__ import annotations
@@ -69,6 +71,7 @@ from hpclab.services.render import (
     render_latex,
     render_markdown,
 )
+from hpclab.services.render_html import render_html
 
 # The facade's method table (services/app.py) resolves ``trace`` from this module.
 from hpclab.services.verify import TraceData, trace
@@ -100,16 +103,23 @@ FORMAT_FILES: dict[str, str] = {
     "latex": "table.tex",
     "csv": "table.csv",
     "json": "manifest.json",
+    "html": "report.html",
 }
+# What an export renders when ``formats`` is omitted. The resolved list is part of the request's
+# idempotency payload, so a format added here would change the identity of every default export
+# already made: its retry under the same key would be an idempotency_conflict, not the stored
+# bundle. A new format is therefore asked for by name.
+DEFAULT_FORMATS = ("csv", "json", "latex", "md")
 MEDIA_TYPES = {
     "summary.md": "text/markdown",
     "table.tex": "application/x-tex",
     "table.csv": "text/csv",
     "manifest.json": "application/json",
+    "report.html": "text/html",
 }
 SUMMARY_MAX_BYTES = 16 * 1024
 MAX_GAP_NOTES = 50  # per-run gap lines in the bundle's coverage notes
-Format = Literal["md", "json", "csv", "latex"]
+Format = Literal["md", "json", "csv", "latex", "html"]
 
 
 class _Model(BaseModel):
@@ -225,7 +235,8 @@ def evidence_export(
     table_spec: TableSpec | None = None,
     metric_names: list[str] | None = None,
 ) -> EvidenceData:
-    """Freeze a comparison into an evidence bundle (md / json / csv / LaTeX with ``\\hpcval`` tags).
+    """Freeze a comparison into an evidence bundle (md / json / csv / LaTeX with ``\\hpcval`` tags;
+    ``html`` on request: a self-contained ``report.html`` for a reader without hpclab).
 
     Pass ``comparison_ref`` (an archived comparison) or ``planned_run_set_ref`` (compare with the
     experiment's contract, then export; ``metric_names`` default to the contract's metrics, else
@@ -790,6 +801,8 @@ def render_files(bundle: Mapping[str, Any], formats: Sequence[str], table: Table
     files: dict[str, str] = {}
     if "md" in formats:
         files["summary.md"] = render_markdown(bundle)
+    if "html" in formats:
+        files["report.html"] = render_html(bundle, bundle_id=bundle["bundle_id"])
     if "latex" in formats:
         treatment = bundle["contract"]["treatment"]
         header = treatment[0][:1].upper() + treatment[0][1:] if len(treatment) == 1 else "Group"
@@ -822,12 +835,14 @@ def render_files(bundle: Mapping[str, Any], formats: Sequence[str], table: Table
 
 def _formats(formats: Sequence[str] | None) -> list[str]:
     if formats is None:
-        return sorted(FORMAT_FILES)
+        return list(DEFAULT_FORMATS)
     unknown = sorted(set(formats) - set(FORMAT_FILES))
     if unknown:
         raise InvalidArgument(f"unknown formats {unknown}; choose from {sorted(FORMAT_FILES)}")
     if not formats:
-        raise InvalidArgument("formats is empty; omit it to export every format")
+        raise InvalidArgument(
+            f"formats is empty; omit it to export the default formats {list(DEFAULT_FORMATS)}"
+        )
     return sorted(set(formats))
 
 
