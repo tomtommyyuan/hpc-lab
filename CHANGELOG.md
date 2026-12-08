@@ -23,6 +23,13 @@ compatibility).
   suite on Ubuntu and macOS, the simulator suite, and a clean install of the wheel followed by
   `hpclab demo --fast` on every pull request. A nightly workflow runs the full suite and the
   full fault matrix.
+- **Resuming after a login made without `hpclab auth`.** Work parked on `auth_required` resumed
+  at once only when the login went through `hpclab auth`. After the printed `ssh` command run by
+  hand, each parked step waited for its next retry, up to 120 s. The controller now watches the
+  SSH master connection of a cluster that is paused on authentication (a local `ssh -O check`
+  every 5 s, never a connection to the login node) and resumes the cluster when the connection
+  was down and is open again, at most once a minute. The event is `cluster.auth_resumed_auto`;
+  `hpclab auth` says so when the controller was first.
 - **Guidance and hooks for coding agents.** `CLAUDE.md` holds the commands and the rules that
   are expensive to break. Two Claude Code hooks act while an agent works: one formats and lints
   each Python file it edits, the other denies a raw `sbatch`, `scancel` or `scontrol update`

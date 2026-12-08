@@ -28,8 +28,12 @@ through a gate kept per cluster in ``poll_state`` (source ``outbox``). The first
 ``AuthRequiredError`` of a background call opens it; while it is open, background calls to
 that cluster fail locally with ``AuthRequiredError`` (``details.gated``) without starting ssh,
 and one caller per ``auth_retry_s`` is let through as the probe. A call that gets through
-closes the gate and makes the items parked on ``auth_required`` due at once; ``auth_resume``
-(``hpclab auth``) clears it as well. An item refused locally is parked until the gate reopens,
+closes the gate and makes the items parked on ``auth_required`` due at once. Two things end
+the pause without waiting for a probe: ``auth_resume`` (``hpclab auth``), and the controller's
+own watch (``services/auth_watch``), which resumes the cluster the same way when it sees the
+SSH master connection come back after it was down. The watch only asks the local control
+socket (``ssh -O check``), every few seconds and only while a cluster is paused; it never
+opens a connection to the login node. An item refused locally is parked until the gate reopens,
 read in the transaction that parks it: if the gate closed while the item was still leased (the
 wake-up cannot see leased items), it runs again at once. Requests made by the user are never
 gated.

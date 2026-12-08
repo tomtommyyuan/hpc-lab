@@ -98,9 +98,10 @@ run as the earlier totals. Two numbers need context:
   job found is flagged when the reconcile window closes (20 s here; 120 s in the bundled sim
   profile, 900 s by default), plus one retry interval.
 * **`auth_required_window` takes ~2 minutes** after authentication works again: a step blocked on
-  authentication is retried every `auth_retry_s` = 120 s, and nothing wakes it early when the user
-  re-authenticates. Correct (nothing is lost or duplicated), but slow; waking blocked work when
-  `hpclab auth` succeeds is future work.
+  authentication is retried every `auth_retry_s` = 120 s, and the benchmark only clears the fault.
+  Correct (nothing is lost or duplicated), and slow in this benchmark only: in real use `hpclab
+  auth <cluster>` wakes the blocked work at once, and so does the controller when it sees the SSH
+  master connection come back (the simulator has none to watch).
 
 ## Limits (simulator != real Slurm)
 

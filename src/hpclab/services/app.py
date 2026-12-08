@@ -461,6 +461,7 @@ WORKER_MODULES = [
     f"{S}.notify",
     f"{S}.cluster",
     f"{S}.usage",
+    f"{S}.auth_watch",
 ]
 
 

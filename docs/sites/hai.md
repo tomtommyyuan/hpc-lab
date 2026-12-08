@@ -93,8 +93,10 @@ resumed 0 waiting step(s)
 When the connection expires, nothing fails silently: submissions, cancels and polls that need
 the cluster **block** with `auth_required` and the remediation `hpclab auth hai` (the MCP tools
 tell the agent to ask *you* to run it; the agent cannot answer Duo). Running `hpclab auth hai`
-wakes the blocked work immediately. A submission that was in flight when the login expired is
-reconciled, never re-sent.
+wakes the blocked work immediately. If you open the connection another way (the `--print`
+command run by hand), the controller notices within a few seconds that it is back and resumes
+too; at worst the blocked work is retried within two minutes. A submission that was in flight
+when the login expired is reconciled, never re-sent.
 
 `hpclab cluster inspect hai` distinguishes `auth_required`, `vpn_unreachable` (connect the VPN),
 `host_key_changed` (confirm the new host key with the cluster admins before accepting it) and

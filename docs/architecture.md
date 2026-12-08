@@ -78,6 +78,7 @@ neither MCP, SSH nor SQLite. Concrete adapters are injected through `ServiceCont
 | `artifacts.sweep` | 300 s | `services/artifacts.py` |
 | `vault.sweep` | 600 s | `services/vault.py` |
 | `notify.flush` | 60 s | `services/notify.py` |
+| `auth.master_watch` | 5 s: a ledger read, plus a local `ssh -O check` only for a cluster that is paused on `auth_required` | `services/auth_watch.py` |
 | `cluster.cache_gc`, `usage.cache_gc` | 1 h, 6 h | `services/cluster.py`, `services/usage.py` |
 | `controller.renew_leases`, `controller.housekeeping`, `controller.socket_watch` | built in | `controller/daemon.py` |
 
@@ -152,6 +153,13 @@ Long or remote work is a row in `outbox` (`storage/schema.sql`, `services/outbox
   `auth_required` parks the item (retried every 120 s, woken immediately by `hpclab auth
   <cluster>`), unexpected errors are retried a few times and then the item is `dead` and its
   operation `failed`.
+* A login that did not go through `hpclab auth` (the printed `ssh` command run by hand, another
+  terminal on the same control socket) is noticed by the controller. While a cluster is paused
+  on `auth_required`, `auth.master_watch` asks the local control socket every 5 s (`ssh -O
+  check`; it opens no connection to the login node). When the master connection was seen down
+  and is then alive again, it resumes the cluster once, as `hpclab auth` does, and records
+  `cluster.auth_resumed_auto`. A master that looked alive all along is left to the 120 s retry,
+  and a cluster is resumed this way at most once a minute.
 
 | Outbox kind | Payload | Owner |
 |---|---|---|

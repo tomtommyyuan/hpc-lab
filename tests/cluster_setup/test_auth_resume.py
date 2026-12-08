@@ -4,6 +4,9 @@ Before, a re-authenticated user waited out every pause: outbox items parked for
 ``auth_retry_s`` and the observer's poll backoff (``AUTH_PAUSE_S``, or exponential backoff
 after repeated failures). ``auth_resume`` makes those items due now and clears the backoff, for
 one cluster or all of them, and records an event.
+
+The last test is the same end-to-end path resumed by the controller's own watch
+(``services/auth_watch``, unit tests in ``tests/foundation/test_auth_watch.py``).
 """
 
 from __future__ import annotations
@@ -229,12 +232,18 @@ def test_registered_as_a_mutation_with_the_cli_contract(world: World) -> None:
 # -- the real parking path: a submission that met an expired login ----------------------------------
 
 
-@pytest.mark.sim
-@pytest.mark.timeout(120)
-def test_a_submission_parked_on_an_expired_login_runs_right_after_auth_resume(make_ctx: MakeCtx) -> None:
-    """End to end on the simulator: the staging step meets ``auth_required`` and parks for
-    ``auth_retry_s``; after the login is back, ``auth_resume`` makes it run on the next worker pass
-    instead of minutes later, and the job reaches the scheduler."""
+@dataclass
+class ParkedSubmission:
+    ctx: ServiceContext
+    sim: Any  # the SimCluster, its login expired
+    runner: OutboxRunner
+    operation_id: str
+    parked: int  # outbox items waiting on auth_required
+
+
+def _submit_with_an_expired_login(make_ctx: MakeCtx) -> ParkedSubmission:
+    """A smoke run submitted to the simulator while its login is expired: the staging step meets
+    ``auth_required`` and parks for ``auth_retry_s``, and the operation is blocked."""
     import shutil
     from pathlib import Path
 
@@ -268,13 +277,73 @@ def test_a_submission_parked_on_an_expired_login_runs_right_after_auth_resume(ma
     assert parked, ctx.db.all("SELECT kind, state, last_error FROM outbox")
     op = ctx.db.one("SELECT state, stage FROM operations WHERE operation_id=?", (receipt.operation_id,))
     assert op is not None and (op["state"], op["stage"]) == ("blocked", "auth_required")
+    return ParkedSubmission(
+        ctx=ctx, sim=sim, runner=runner, operation_id=receipt.operation_id, parked=len(parked)
+    )
+
+
+@pytest.mark.sim
+@pytest.mark.timeout(120)
+def test_a_submission_parked_on_an_expired_login_runs_right_after_auth_resume(make_ctx: MakeCtx) -> None:
+    """End to end on the simulator: the staging step meets ``auth_required`` and parks for
+    ``auth_retry_s``; after the login is back, ``auth_resume`` makes it run on the next worker pass
+    instead of minutes later, and the job reaches the scheduler."""
+    w = _submit_with_an_expired_login(make_ctx)
+    ctx, sim, runner = w.ctx, w.sim, w.runner
 
     sim.clear_faults()  # the user logged in again
     assert runner.drain(max_rounds=5) == 0  # without auth_resume the step still waits
     assert sim.jobs() == []
     data = auth_resume(ctx, cluster_id="sim")
-    assert data.woken == len(parked) and data.clusters == ["sim"]
+    assert data.woken == w.parked and data.clusters == ["sim"]
     runner.drain(max_rounds=20)
     assert len(sim.jobs()) == 1
-    op = ctx.db.one("SELECT state FROM operations WHERE operation_id=?", (receipt.operation_id,))
+    op = ctx.db.one("SELECT state FROM operations WHERE operation_id=?", (w.operation_id,))
     assert op is not None and op["state"] != "blocked"
+
+
+@pytest.mark.sim
+@pytest.mark.timeout(120)
+def test_a_submission_parked_on_an_expired_login_runs_when_the_master_is_back(
+    make_ctx: MakeCtx, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same without ``hpclab auth``: the controller's own watch (``services/auth_watch``) sees
+    the master connection come back and resumes the cluster.
+
+    The simulator's transport has no master connection and the watch skips it, so this test gives
+    the transport a ``check_master`` that follows the simulated login. Everything after that is
+    the real path: the task as the controller reads it from the app, the gate, the handlers."""
+    from hpclab.services.app import create_app
+    from hpclab.services.auth_watch import EVENT_AUTO_RESUMED, TASK_NAME
+
+    w = _submit_with_an_expired_login(make_ctx)
+    ctx, sim, runner = w.ctx, w.sim, w.runner
+    (watch,) = [t for t in create_app(ctx).periodic_tasks() if t.name == TASK_NAME]
+
+    watch.fn(ctx)  # the simulator's transport as it is: no master, nothing to watch
+    sim.clear_faults()
+    watch.fn(ctx)
+    assert runner.drain(max_rounds=5) == 0 and sim.jobs() == []
+    assert events_list(ctx, event_type=EVENT_AUTO_RESUMED).events == []
+
+    monkeypatch.setattr(
+        ctx.clusters.transport("sim"),
+        "check_master",
+        lambda: not sim.faults().auth_required,
+        raising=False,
+    )
+    sim.set_faults(auth_required=True)
+    watch.fn(ctx)  # the controller sees the master down
+    assert runner.drain(max_rounds=5) == 0
+    sim.clear_faults()  # the user logged in again, by hand: nobody ran `hpclab auth`
+    assert runner.drain(max_rounds=5) == 0 and sim.jobs() == []  # nothing has looked yet
+    watch.fn(ctx)
+    runner.drain(max_rounds=20)
+
+    assert len(sim.jobs()) == 1
+    op = ctx.db.one("SELECT state FROM operations WHERE operation_id=?", (w.operation_id,))
+    assert op is not None and op["state"] != "blocked"
+    (event,) = events_list(ctx, event_type=EVENT_AUTO_RESUMED).events
+    assert event.entity_id == "sim" and event.source == "worker" and event.payload is not None
+    assert event.payload["woken"] == w.parked and event.payload["trigger"] == "master_restored"
+    assert events_list(ctx, event_type="cluster.auth_resumed").events == []  # no human said so

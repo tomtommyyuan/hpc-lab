@@ -6,7 +6,9 @@ resolved (profile, overlay) pair into the ledger so every ExecutionPlan can reco
 rules it ran under (``profile_revision``).
 
 ``auth_resume`` is the "I just logged in again" signal: work parked on ``auth_required`` and
-the observer's poll backoff are woken at once instead of after their pause.
+the observer's poll backoff are woken at once instead of after their pause. The controller
+gives the same signal by itself (``resume_in_tx``) when it sees the SSH master connection of a
+paused cluster come back: ``services/auth_watch``.
 """
 
 from __future__ import annotations
@@ -22,7 +24,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict
 
 from hpclab.config import Paths
-from hpclab.domain.clock import iso
+from hpclab.domain.clock import iso, parse_iso
 from hpclab.domain.errors import HpcLabError, InvalidArgument, PreconditionFailed
 from hpclab.profiles.loader import list_profiles, load_overlay, load_profile, save_overlay
 from hpclab.profiles.schema import ResolvedCluster, UserOverlay
@@ -381,6 +383,9 @@ class AuthResumeData(BaseModel):
 
 _AUTH_PREFIX = "auth_required"
 _MAX_EVENT_IDS = 50
+# The controller's own resume (``services/auth_watch``); ``cluster.auth_resumed`` is the human's.
+EVENT_AUTO_RESUMED = "cluster.auth_resumed_auto"
+_AUTO_RESUME_NOTE_S = 120.0  # how long ``auth_resume`` still says that the controller was first
 
 
 def _cluster_of(tx: Tx, entity_id: str, *, follow_operation: bool = True) -> str | None:
@@ -453,6 +458,75 @@ def _poll_clusters(tx: Tx, cluster_id: str | None) -> Iterable[str]:
     return [str(r["cluster_id"]) for r in rows]
 
 
+def resume_in_tx(tx: Tx, *, cluster_id: str | None, now: str | None) -> dict[str, Any]:
+    """What a resume changes in the ledger, inside the caller's transaction.
+
+    Pending items parked on ``auth_required`` (those of ``cluster_id``, or all of them) become
+    due at ``now``, and every poll backoff of the cluster (all clusters when omitted) is cleared:
+    the observer's, and the outbox auth gate. Returns the payload of the event the caller
+    records. ``auth_resume`` (the human logged in) and ``services/auth_watch`` (the controller
+    saw the master connection come back) both resume through this function, so the two cannot
+    drift apart."""
+    rows = tx.all(
+        "SELECT outbox_id, kind, operation_id, target_id, payload_json FROM outbox "
+        "WHERE state='pending' AND substr(last_error, 1, ?) = ? AND not_before > ? ORDER BY outbox_id",
+        (len(_AUTH_PREFIX), _AUTH_PREFIX, now),
+    )
+    woken = [r for r in rows if cluster_id is None or cluster_id in _item_clusters(tx, r)]
+    for r in woken:
+        tx.execute(
+            "UPDATE outbox SET not_before=?, updated_at=? WHERE outbox_id=? AND state='pending'",
+            (now, tx.now, r["outbox_id"]),
+        )
+    clusters = sorted(_poll_clusters(tx, cluster_id))
+    cleared: list[dict[str, Any]] = []
+    for cid in clusters:
+        for ps in tx.all(
+            "SELECT source, consecutive_failures, backoff_until FROM poll_state WHERE cluster_id=? "
+            "AND (backoff_until IS NOT NULL OR consecutive_failures > 0)",
+            (cid,),
+        ):
+            cleared.append(
+                {"cluster_id": cid, "source": ps["source"], "failures": ps["consecutive_failures"]}
+            )
+        tx.execute(
+            "UPDATE poll_state SET backoff_until=NULL, consecutive_failures=0 WHERE cluster_id=?", (cid,)
+        )
+    return {
+        "cluster_id": cluster_id,
+        "woken": len(woken),
+        "outbox_ids": [r["outbox_id"] for r in woken[:_MAX_EVENT_IDS]],
+        "kinds": sorted({str(r["kind"]) for r in woken}),
+        "clusters": clusters,
+        "poll_backoff_cleared": cleared,
+    }
+
+
+def _resumed_by_the_controller(ctx: ServiceContext, cluster_id: str) -> str | None:
+    """What the controller's own watch did for ``cluster_id`` in the last ``_AUTO_RESUME_NOTE_S``,
+    as a clause for the note of ``auth_resume``; None when it did nothing.
+
+    The watch sees the login of ``hpclab auth`` too and can be the faster of the two. The user
+    who logged in because steps were blocked is then not told that nothing was waiting."""
+    row = ctx.db.one(
+        "SELECT payload_json, recorded_at FROM events WHERE event_type=? AND entity_type='cluster' "
+        "AND entity_id=? ORDER BY seq DESC LIMIT 1",
+        (EVENT_AUTO_RESUMED, cluster_id),
+    )
+    at = parse_iso(row["recorded_at"]) if row is not None else None
+    if row is None or at is None:
+        return None
+    age = (ctx.clock.now() - at).total_seconds()
+    if not 0 <= age <= _AUTO_RESUME_NOTE_S:
+        return None
+    payload = jload(row["payload_json"], {}) or {}
+    when = "a moment ago" if age < 1 else f"{age:.0f} s ago"
+    return (
+        f"the controller saw the connection come back {when} and resumed the cluster by itself "
+        f"({payload.get('woken', 0)} background item(s) were waiting)"
+    )
+
+
 def auth_resume(ctx: ServiceContext, *, cluster_id: str | None = None) -> AuthResumeData:
     """Resume work that waits for a login, right after the user re-authenticated
     (``hpclab auth <cluster>``).
@@ -461,53 +535,22 @@ def auth_resume(ctx: ServiceContext, *, cluster_id: str | None = None) -> AuthRe
     ``cluster_id``) become due now instead of after their pause, and the observer's poll
     backoff for the cluster (all clusters when omitted) is cleared so the next tick polls. If
     the login did not work, they simply park again. Nothing is submitted or re-run twice:
-    every handler is crash-safe and re-entrant (invariants 2-4)."""
+    every handler is crash-safe and re-entrant (invariants 2-4). A second call, from here or
+    from the controller's own watch (``services/auth_watch``), finds nothing left to wake; when
+    the watch was first, the note says so."""
     if cluster_id is not None:
         ctx.clusters.get(cluster_id)  # NotFound for an unknown cluster
     now = iso(ctx.clock.now())
     with ctx.db.tx(source="human") as tx:
-        rows = tx.all(
-            "SELECT outbox_id, kind, operation_id, target_id, payload_json FROM outbox "
-            "WHERE state='pending' AND substr(last_error, 1, ?) = ? AND not_before > ? ORDER BY outbox_id",
-            (len(_AUTH_PREFIX), _AUTH_PREFIX, now),
-        )
-        woken = [r for r in rows if cluster_id is None or cluster_id in _item_clusters(tx, r)]
-        for r in woken:
-            tx.execute(
-                "UPDATE outbox SET not_before=?, updated_at=? WHERE outbox_id=? AND state='pending'",
-                (now, tx.now, r["outbox_id"]),
-            )
-        clusters = sorted(_poll_clusters(tx, cluster_id))
-        cleared: list[dict[str, Any]] = []
-        for cid in clusters:
-            for ps in tx.all(
-                "SELECT source, consecutive_failures, backoff_until FROM poll_state WHERE cluster_id=? "
-                "AND (backoff_until IS NOT NULL OR consecutive_failures > 0)",
-                (cid,),
-            ):
-                cleared.append(
-                    {"cluster_id": cid, "source": ps["source"], "failures": ps["consecutive_failures"]}
-                )
-            tx.execute(
-                "UPDATE poll_state SET backoff_until=NULL, consecutive_failures=0 WHERE cluster_id=?", (cid,)
-            )
-        tx.event(
-            "cluster",
-            cluster_id or "*",
-            "cluster.auth_resumed",
-            {
-                "cluster_id": cluster_id,
-                "woken": len(woken),
-                "outbox_ids": [r["outbox_id"] for r in woken[:_MAX_EVENT_IDS]],
-                "kinds": sorted({str(r["kind"]) for r in woken}),
-                "clusters": clusters,
-                "poll_backoff_cleared": cleared,
-            },
-        )
+        resumed = resume_in_tx(tx, cluster_id=cluster_id, now=now)
+        tx.event("cluster", cluster_id or "*", "cluster.auth_resumed", resumed)
+    woken: int = resumed["woken"]
+    clusters: list[str] = resumed["clusters"]
+    cleared: list[dict[str, Any]] = resumed["poll_backoff_cleared"]
     where = f"cluster {cluster_id}" if cluster_id else "all clusters"
     if woken or cleared:
         note = (
-            f"resumed {where}: {len(woken)} background item(s) waiting for login run now"
+            f"resumed {where}: {woken} background item(s) waiting for login run now"
             + (f"; polling resumes ({len(cleared)} source(s) were backing off)" if cleared else "")
             + ". If the login did not work they wait again: run `hpclab auth "
             + (cluster_id or "<cluster>")
@@ -515,5 +558,8 @@ def auth_resume(ctx: ServiceContext, *, cluster_id: str | None = None) -> AuthRe
         )
     else:
         note = f"nothing was waiting for a login on {where}"
-    log.info("auth_resume %s: woke %d item(s), cleared %d poll backoff(s)", where, len(woken), len(cleared))
-    return AuthResumeData(woken=len(woken), clusters=clusters, note=note)
+        first = _resumed_by_the_controller(ctx, cluster_id) if cluster_id is not None else None
+        if first is not None:
+            note = f"nothing is waiting for a login on {where} any more: {first}"
+    log.info("auth_resume %s: woke %d item(s), cleared %d poll backoff(s)", where, woken, len(cleared))
+    return AuthResumeData(woken=woken, clusters=clusters, note=note)

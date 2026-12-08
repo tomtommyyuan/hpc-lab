@@ -113,7 +113,8 @@ How to read it:
   one of them (3 of 3) is flagged for a human with a remediation. None is silently left open.
 * `auth_required_window` takes about 2 minutes because a step blocked on authentication is
   retried every 120 s and the benchmark clears the fault without running `hpclab auth`. In real
-  use `hpclab auth <cluster>` wakes the blocked work immediately.
+  use `hpclab auth <cluster>` wakes the blocked work immediately, and so does the controller
+  when it sees the SSH master connection come back (the simulator has none to watch).
 * Times depend on the controller's 5 s observation tick and machine load; they are not
   predictions for a real cluster.
 
