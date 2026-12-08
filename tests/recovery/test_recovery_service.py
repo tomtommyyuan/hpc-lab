@@ -209,6 +209,95 @@ def test_suspect_node_observations_are_reported_never_excluded(
     assert {"gpu-5", "gpu-6"} <= set(d.suspect_nodes) and "gpu-9" not in d.suspect_nodes
 
 
+# A job that Slurm ended 5 s after it started, before the wrapper wrote anything (no status.json,
+# no log files): the diagnosis is launch_failed with exclude_nodes=<node>.
+LAUNCH_FAILED = {
+    "exit_code": 0,
+    "exit_signal": 53,
+    "app_state": "not_started",
+    "elapsed_s": 5,
+    "stdout_exists": False,
+    "stderr_exists": False,
+}
+
+
+def test_retry_after_a_launch_failure_excludes_the_node_at_once(
+    ctx: ServiceContext, lab: LabBuilder, sub: FakeSubmission
+) -> None:
+    """The program never started, so the failure cannot be its own, and the node that killed the
+    job is the one with a free GPU for the retry: one such failure excludes it in the plan."""
+    m, rid = _one_attempt(ctx, lab, sub)
+    aid = lab.fail(rid, node_list="node-07", **LAUNCH_FAILED)
+    d = rec.run_recover(ctx, idempotency_key="k", attempt_id=aid)
+    assert d.diagnosis is not None and d.diagnosis.primary_code == "launch_failed"
+    assert d.diagnosis.category == "infrastructure" and d.diagnosis.source == "stored"
+    assert d.eligible and d.strategy == "retry" and not d.warnings
+    assert d.exclude_nodes == ["node-07"] and d.suspect_nodes == []
+    assert d.resource_patch == {"exclude_nodes": ["node-07"]}
+    assert [c.message for c in d.checks if c.check == "node_exclusion"] == [
+        "excluding node-07 (this attempt's job failed there at launch, before the program started)"
+    ]
+    assert any(c.check == "partition_limits" and c.status == "pass" for c in d.checks)
+    plan, old = _plan(ctx, d.exec_plan_hash or ""), _plan(ctx, m.exec_plans[rid])
+    assert plan.created_reason == "retry" and plan.run_spec_hash == old.run_spec_hash
+    assert plan.resources == old.resources.model_copy(update={"exclude_nodes": ["node-07"]})
+    assert plan.recovery is not None and plan.recovery.resource_patch == {"exclude_nodes": ["node-07"]}
+    assert plan.recovery.diagnosis_codes == ["launch_failed"]
+
+
+def test_launch_failure_exclusion_joins_earlier_exclusions_and_repeat_offenders(
+    ctx: ServiceContext, lab: LabBuilder, sub: FakeSubmission
+) -> None:
+    _m, rid = _one_attempt(ctx, lab, sub, resources={"exclude_nodes": ["gpu-0"]})
+    aid = lab.fail(rid, node_list="node-07", **LAUNCH_FAILED)
+    _observe_node(ctx, "node-07", aid, cls="launch_failed")  # what finalize records for this attempt
+    _observe_node(ctx, "gpu-2", "att_b")
+    _observe_node(ctx, "gpu-2", "att_c")
+    _observe_node(ctx, "gpu-3", "att_d")
+    d = rec.run_recover(ctx, idempotency_key="k", attempt_id=aid)
+    assert d.eligible and d.exclude_nodes == ["gpu-0", "node-07", "gpu-2"]
+    assert d.suspect_nodes == ["gpu-3"]  # an excluded node is not also listed as "not excluded"
+    assert [c.message for c in d.checks if c.check == "node_exclusion"] == [
+        "excluding node-07 (this attempt's job failed there at launch, before the program started); "
+        "gpu-2 (2 attempts) from fresh failure observations (>= 2 attempts, 72 h)"
+    ]
+    assert _plan(ctx, d.exec_plan_hash or "").resources.exclude_nodes == ["gpu-0", "node-07", "gpu-2"]
+    # the exclusion does not depend on the strategy: more memory for the retry keeps it
+    more = rec.run_recover(
+        ctx, idempotency_key="k2", attempt_id=aid, resource_patch=rec.ResourcePatch(mem="64G")
+    )
+    assert more.eligible and more.strategy == "adjust_resources"
+    assert more.exclude_nodes == ["gpu-0", "node-07", "gpu-2"] and more.resources is not None
+    assert more.resources["mem"] == "64G" and not any("suspect node" in w for w in more.warnings)
+
+
+def test_launch_failure_of_a_multi_node_job_excludes_nothing(
+    ctx: ServiceContext, lab: LabBuilder, sub: FakeSubmission
+) -> None:
+    """Which node of the allocation failed is unknown: excluding all of them can leave the job
+    without a place to run."""
+    m, rid = _one_attempt(ctx, lab, sub)
+    aid = lab.fail(rid, node_list="node-[07-08]", **LAUNCH_FAILED)
+    d = rec.run_recover(ctx, idempotency_key="k", attempt_id=aid)
+    assert d.diagnosis is not None and d.diagnosis.primary_code == "launch_failed"
+    assert d.diagnosis.resource_hint == {"suspect_nodes": "node-[07-08]"}
+    assert d.eligible and d.strategy == "retry" and d.exclude_nodes == [] and d.resource_patch == {}
+    assert _plan(ctx, d.exec_plan_hash or "").resources == _plan(ctx, m.exec_plans[rid]).resources
+
+
+def test_other_single_node_failures_still_need_two_attempts(
+    ctx: ServiceContext, lab: LabBuilder, sub: FakeSubmission
+) -> None:
+    """Only a launch failure excludes at once: a job that ran and was then killed by a signal on
+    the same node (logs not read here, so not a launch failure) changes nothing."""
+    _m, rid = _one_attempt(ctx, lab, sub)
+    facts = {k: v for k, v in LAUNCH_FAILED.items() if not k.endswith("_exists")}
+    aid = lab.fail(rid, node_list="node-07", **facts)
+    d = rec.run_recover(ctx, idempotency_key="k", attempt_id=aid)
+    assert d.diagnosis is not None and d.diagnosis.primary_code == "killed_signal"
+    assert d.exclude_nodes == [] and d.resource_patch == {}
+
+
 def test_adjust_resources_after_timeout_uses_the_hint_and_partition_limits(
     ctx: ServiceContext, lab: LabBuilder, sub: FakeSubmission
 ) -> None:

@@ -34,6 +34,12 @@ Node exclusion is added automatically only for nodes with failure observations f
 distinct attempts within the TTL (``observations`` rows ``node:<name>:<class>:<attempt>``); a
 single suspicious node is reported (``suspect_nodes``), never excluded silently. ``*_suspect``
 classes (a multi-node failure that cannot name the node) never count towards an exclusion.
+One exception (``EXCLUDE_AT_ONCE``): the node of the attempt being recovered when its job
+failed at launch (``launch_failed``). The program never ran there, so the failure cannot be the
+program's, and a node that ends jobs within seconds is free again at once, so the scheduler can
+send the retry straight back to it. The exclusion is a ``node_exclusion`` check and part of the
+plan's ``resource_patch`` like any other; a multi-node job, whose failed node is unknown,
+excludes nothing.
 A checkpoint load probe vouches only for the directory it hashed (same manifest digest in a
 copied directory is not the same bytes).
 
@@ -127,6 +133,8 @@ RECOVERY_PLAN_SCHEMA = "hpclab.recovery-plan/v1"
 PROBE_PLAN_SCHEMA = "hpclab.probe-plan/v1"
 NODE_OBS_TTL_S = 72 * 3600
 MAX_AUTO_EXCLUDE = 8
+# Diagnosis codes whose ``exclude_nodes`` hint is applied after one failure (module docstring).
+EXCLUDE_AT_ONCE = frozenset({"launch_failed"})
 MAX_BATCH_RESUME = (
     8  # each resume cell costs a few bounded remote reads; keep one call well under the deadline
 )
@@ -667,14 +675,15 @@ def _merge_resources(old: ResourceSpec, patch: dict[str, Any]) -> ResourceSpec:
 
 def _hint_patch(diag: Diagnosis | None) -> tuple[dict[str, Any], list[str]]:
     """Resource patch from the primary diagnosis hint, minus what recovery must not apply blindly:
-    node exclusion from a single attempt (rule: >= 2 attempts) and ``--signal`` (the program must
-    handle it; declare resilience.stop_behavior instead)."""
+    node exclusion from a single attempt (rule: >= 2 attempts; ``_launch_nodes`` is the one
+    exception and is applied by the caller for every strategy) and ``--signal`` (the program
+    must handle it; declare resilience.stop_behavior instead)."""
     notes: list[str] = []
     item = diag.primary if diag is not None else None
     if item is None:
         return {}, notes
     patch = resource_patch_from_hint(dict(item.resource_hint))
-    if patch.pop("exclude_nodes", None):
+    if patch.pop("exclude_nodes", None) and item.code not in EXCLUDE_AT_ONCE:
         notes.append(
             "the diagnosis names a suspect node; it is excluded only after failures of >= 2 attempts there"
         )
@@ -724,6 +733,17 @@ def _semantic_problems(
     elif requirement == "time" and new.time_seconds <= old.time_seconds:
         problems.append(("timeout: the patch must raise resources.time (or use strategy=resume)", False))
     return problems
+
+
+def _launch_nodes(diag: Diagnosis | None) -> list[str]:
+    """The node to keep out of the next attempt after this one failure: where the attempt's job
+    failed at launch. Empty for every other diagnosis and for a multi-node job, whose hint only
+    names suspects."""
+    item = diag.primary if diag is not None else None
+    if item is None or item.code not in EXCLUDE_AT_ONCE:
+        return []
+    hinted = resource_patch_from_hint({"exclude_nodes": item.resource_hint.get("exclude_nodes", "")})
+    return list(hinted.get("exclude_nodes", []))
 
 
 def _suspect_nodes(
@@ -1291,11 +1311,14 @@ def _plan_attempt(
         patch = dict(user_patch)
     old_res = old_plan.resources
     suspects, suspect_only = _suspect_nodes(ctx.db, cluster_id=a["cluster_id"], now_iso=now_iso)
-    auto_exclude = sorted(
+    repeated = sorted(
         (n for n, atts in suspects.items() if len(atts) >= 2), key=lambda n: (-len(suspects[n]), n)
     )
-    auto_exclude = auto_exclude[:MAX_AUTO_EXCLUDE]
-    cp.suspect_nodes = sorted({n for n, atts in suspects.items() if len(atts) < 2} | suspect_only)
+    at_launch = _launch_nodes(diag)
+    auto_exclude = list(dict.fromkeys([*at_launch, *repeated]))[:MAX_AUTO_EXCLUDE]
+    cp.suspect_nodes = sorted(
+        ({n for n, atts in suspects.items() if len(atts) < 2} | suspect_only) - set(auto_exclude)
+    )
     if diag is not None and diag.primary is not None and diag.primary.resource_hint.get("exclude_nodes"):
         for n in resource_patch_from_hint({"exclude_nodes": diag.primary.resource_hint["exclude_nodes"]}).get(
             "exclude_nodes", []
@@ -1309,14 +1332,18 @@ def _plan_attempt(
     ]
     if added:
         new_res = _merge_resources(new_res, {"exclude_nodes": excl})
-        cp.checks.append(
-            RecoverCheck(
-                check="node_exclusion",
-                status="pass",
-                message="excluding "
-                + ", ".join(f"{n} ({len(suspects[n])} attempts)" for n in added)
-                + f" from fresh failure observations (>= 2 attempts, {NODE_OBS_TTL_S // 3600} h)",
+        why: list[str] = []
+        if launch := [n for n in added if n in at_launch]:
+            why.append(
+                ", ".join(launch) + " (this attempt's job failed there at launch, before the program started)"
             )
+        if seen := [n for n in added if n not in at_launch]:
+            why.append(
+                ", ".join(f"{n} ({len(suspects[n])} attempts)" for n in seen)
+                + f" from fresh failure observations (>= 2 attempts, {NODE_OBS_TTL_S // 3600} h)"
+            )
+        cp.checks.append(
+            RecoverCheck(check="node_exclusion", status="pass", message="excluding " + "; ".join(why))
         )
     cp.exclude_nodes = list(new_res.exclude_nodes)
     cp.patch = {k: v for k, v in patch.items()}

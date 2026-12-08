@@ -284,6 +284,38 @@ def test_diagnosis_with_readable_logs_refreshes_the_cache(env: Env) -> None:
     assert '"primary_code":"import_error"' in env.attempt(aid)["diagnosis_json"]
 
 
+def _died_at_launch(env: Env, **attempt: Any) -> str:
+    _, aid = seed(
+        env,
+        phase="terminal",
+        scheduler_state="FAILED",
+        exit_code=0,
+        exit_signal=53,
+        node_list="node-07",
+        elapsed_s=5,
+        app_state="not_started",
+        **attempt,
+    )
+    return aid
+
+
+def test_fresh_diagnosis_knows_whether_the_log_files_exist(env: Env) -> None:
+    """A job that left no status and no log file failed at launch; that needs the read to say
+    "no such file", which an empty tail does not."""
+    aid = _died_at_launch(env)
+    diag = diagnose_attempt(env.ctx, attempt_id=aid)
+    assert diag.primary_code == "launch_failed"
+    assert diag.items[0].resource_hint == {"exclude_nodes": "node-07"}
+    assert '"primary_code":"launch_failed"' in env.attempt(aid)["diagnosis_json"]
+    # the same attempt without reading the logs: their absence is not known
+    unread = _died_at_launch(env)
+    assert diagnose_attempt(env.ctx, attempt_id=unread, fetch_logs=False).primary_code == "killed_signal"
+    # ... and with output in a log the job did run something
+    printed = _died_at_launch(env)
+    env.transport.put(f"{env.attempt(printed)['remote_dir']}/logs/stderr.log", "bash: line 3: 17 Killed\n")
+    assert "launch_failed" not in diagnose_attempt(env.ctx, attempt_id=printed).codes()
+
+
 # ---------------------------------------------------------------------------
 # run_logs: typed errors only
 # ---------------------------------------------------------------------------

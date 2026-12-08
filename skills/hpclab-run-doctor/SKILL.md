@@ -77,6 +77,7 @@ idempotency_key=...)` after the user agrees to the spend.
 | `host_oom` | `adjust_resources` (more `mem`; the diagnosis `resource_hint` proposes a value) | |
 | `cuda_oom` | **derive a new run** (smaller batch / grad accumulation) | Changing batch size changes the science → new Run via `experiment_prepare(derive_from={...}, idempotency_key=...)`, unless the spec declares `batch_invariant_to_gpus` and you add GPUs. |
 | `node_fail` / `nfs_stale` / `gpu_hardware_error` | `retry` | The plan excludes a node only when ≥ 2 attempts implicate it recently. |
+| `launch_failed` | `retry` | The job ended on its node before the wrapper started: no `status.json`, nothing in the logs, so `run_logs` has nothing to show. The program never ran; do not look for a bug in it. The plan excludes that node at once (`exclude_nodes`). A second `launch_failed` of the same Run, or cells dying this way on different nodes, means it is not one bad node (a site fault, or a remote root that compute nodes cannot write to): stop retrying and have the user contact cluster support with the job ids. |
 | `preempted` | `resume` (resumable) or move partition | |
 | `nan_loss` | fix code / derive (lower lr) | Never "retry the same config". |
 | `import_error`, `cuda_driver_mismatch`, `env_guard_failed`, `command_not_found` | fix the environment, then prepare again | These also trip the workflow circuit breaker. |

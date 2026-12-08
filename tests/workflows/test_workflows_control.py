@@ -84,6 +84,32 @@ def test_breaker_ignores_infrastructure_failures(
     assert not r.tripped and r.dispatch_state == "open" and r.dispatched == 2
 
 
+@pytest.mark.parametrize("nodes", [("node-07", "node-07"), ("node-07", "node-08")])
+def test_breaker_ignores_jobs_that_failed_at_launch(
+    ctx: ServiceContext, lab: LabBuilder, sub: FakeSubmission, nodes: tuple[str, str]
+) -> None:
+    # launch_failed is an infrastructure code like node_fail: the sweep keeps dispatching, on one
+    # bad node and on two. What reacts instead: run_recover excludes the node, and a second launch
+    # failure of the same Run puts contact_support ahead of retry.
+    died = {
+        "exit_code": 0,
+        "exit_signal": 53,
+        "app_state": "not_started",
+        "elapsed_s": 5,
+        "stdout_exists": False,
+        "stderr_exists": False,
+    }
+    m = lab.matrix(n=4)
+    wf = _submit(ctx, m)
+    wfm.dispatch_workflow(ctx, workflow_id=wf)
+    for rid, node in zip(m.run_ids, nodes, strict=False):
+        lab.fail(rid, node_list=node, **died)
+        assert jload(lab.attempt_of(rid)["diagnosis_json"])["primary_code"] == "launch_failed"
+    r = wfm.dispatch_workflow(ctx, workflow_id=wf)
+    assert not r.tripped and r.dispatch_state == "open" and r.dispatched == 2
+    assert wfm.workflow_get(ctx, workflow_id=wf).breaker is None
+
+
 def test_breaker_needs_the_same_fingerprint(
     ctx: ServiceContext, lab: LabBuilder, sub: FakeSubmission
 ) -> None:

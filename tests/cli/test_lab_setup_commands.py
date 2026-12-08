@@ -15,6 +15,7 @@ from cli_support import Cli, env, err, ok
 
 from hpclab.cli import commands
 from hpclab.domain.models import ExperimentSpec
+from hpclab.services.diagnosis import AttemptFacts, diagnose
 
 # ---------------------------------------------------------------------------
 # usage / digest / vault / backup / notify / events
@@ -549,6 +550,81 @@ def test_onboard_reports_failure_with_diagnosis(cli: Cli) -> None:
     r = cli.run("onboard", "sim", "--yes")
     assert r.exit_code == 1
     assert "FAIL: the smoke job ended NODE_FAIL" in r.stdout and "Node failure" in r.stdout
+    # a job that ran has logs: the report still points at them
+    assert "hpclab logs att_" in r.stdout and "hpclab onboard sim" not in r.stdout
+
+
+def _launch_failure_inspect(node: str = "node-07") -> dict[str, Any]:
+    """run_inspect of a smoke job that Slurm ended 5 s after it started on ``node`` with exit
+    0:53: no status.json and no log files, with the diagnosis the controller stores for it."""
+    died = env("run_inspect.failed")
+    attempt = died["data"]["attempts"][0]
+    attempt.update(
+        scheduler_state="FAILED",
+        raw_scheduler_state="FAILED",
+        app_state="not_started",
+        exit_code=0,
+        exit_signal=53,
+        elapsed_s=5,
+        diagnosis_code="launch_failed",
+    )
+    attempt["job"]["node_list"] = node
+    facts = AttemptFacts(
+        scheduler_state="FAILED",
+        exit_code=0,
+        exit_signal=53,
+        app_state="not_started",
+        elapsed_s=5,
+        time_limit_s=600,
+        partition="gpu",
+        node_list=node,
+        stdout_exists=False,
+        stderr_exists=False,
+    )
+    died["data"]["diagnosis"] = diagnose(facts, "", "").model_dump(mode="json")
+    return died
+
+
+def test_onboard_job_that_died_at_launch_says_so_and_how_to_go_on(cli: Cli) -> None:
+    """Real-cluster trial: the smoke job was gone 5 s after it started on one node (exit 0:53, no
+    status, no logs) and passed two minutes later on another. The report says that one such
+    failure is inconclusive, how to try again and what a second failure means, and does not send
+    the user to logs that do not exist. onboard has no option to exclude a node, and the message
+    does not pretend it has."""
+    _onboard_client(cli, final="failed")
+    died = _launch_failure_inspect()
+    assert died["data"]["diagnosis"]["primary_code"] == "launch_failed"
+    cli.client.responses["run_inspect"][-1] = died  # type: ignore[index]
+    cli.client.responses["run_logs"] = ok({"text": ""})
+    r = cli.run("onboard", "sim", "--yes", "--partition", "gpu", "--gpu-type", "a100")
+    text = " ".join(r.stdout.split())
+    assert r.exit_code == 1, r.text
+    assert "FAIL: the smoke job ended FAILED / app not_started" in text
+    assert "launch_failed [medium] Job failed at launch, before the program started" in text
+    assert (
+        "The smoke job (job 1003) died on node-07 before it started, so this check is inconclusive. Run "
+        "onboard again: the next job may land on another node (onboard cannot exclude one). If it dies the "
+        "same way, on node-07 or elsewhere, give both job ids to cluster support." in text
+    )
+    run_id = env("experiment_prepare.ready")["data"]["runs"][1]["run_id"]
+    assert f"next: hpclab onboard sim --partition gpu --gpu-type a100 hpclab inspect {run_id}" in text
+    assert "hpclab logs" not in text  # there are none to read
+    assert "--exclude" not in text
+
+
+def test_onboard_launch_failure_without_options_repeats_the_plain_command(cli: Cli) -> None:
+    _onboard_client(cli, final="failed")
+    cli.client.responses["run_inspect"][-1] = _launch_failure_inspect("node-12")  # type: ignore[index]
+    r = cli.run("onboard", "sim", "--yes")
+    text = " ".join(r.stdout.split())
+    assert r.exit_code == 1, r.text
+    assert "The smoke job (job 1003) died on node-12 before it started" in text
+    assert "next: hpclab onboard sim hpclab inspect " in text
+    # the message never invents what the attempt does not say
+    bare = commands._launch_failure_hint({"diagnosis": {"primary_code": "launch_failed", "items": []}}, {})
+    assert bare is not None and bare.startswith("The smoke job died on its node before it started, so")
+    assert commands._launch_failure_hint({"diagnosis": {"primary_code": "node_fail"}}, {}) is None
+    assert commands._launch_failure_hint({}, {}) is None
 
 
 def test_onboard_rejected_submission_says_why_and_how_to_fix(cli: Cli) -> None:

@@ -187,6 +187,18 @@ def test_inspect_next_for_each_phase() -> None:
     assert V.inspect_next(d) == ["hpclab submit run_x"]
 
 
+def test_inspect_next_after_a_launch_failure_skips_the_logs() -> None:
+    d = env("run_inspect.failed")["data"]
+    aid = d["focus_attempt_id"]
+    assert V.inspect_next(d) == [
+        f"hpclab logs {aid} --stderr --tail 200",
+        f"hpclab recover {aid} --strategy retry",
+    ]
+    # the job ended before the wrapper started: there is no log to read
+    d["diagnosis"]["primary_code"] = d["diagnosis"]["items"][0]["code"] = "launch_failed"
+    assert V.inspect_next(d) == [f"hpclab recover {aid} --strategy retry"]
+
+
 def test_untrusted_strings_are_not_parsed_as_markup() -> None:
     d = env("run_inspect.failed")["data"]
     d["run"]["label"] = "[bold red]pwned[/] [link=http://x]x[/link]"

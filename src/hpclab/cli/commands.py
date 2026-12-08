@@ -2805,6 +2805,28 @@ def _rejection_hint(reason: str, cluster_id: str) -> str | None:
     return None
 
 
+def _launch_failure_hint(data: dict[str, Any], attempt: dict[str, Any]) -> str | None:
+    """What to tell the user when the smoke job ended before the wrapper started (diagnosis
+    ``launch_failed``). One such failure is inconclusive: it is usually the node, but a run
+    directory that compute nodes cannot write to looks the same. onboard cannot exclude a node,
+    so the hint promises no more than what a second run usually does and says what a second
+    failure means."""
+    diag = data.get("diagnosis") or {}
+    if diag.get("primary_code") != "launch_failed":
+        return None
+    items: list[dict[str, Any]] = diag.get("items") or []
+    primary = next((i for i in items if i.get("code") == "launch_failed"), None) or {}
+    hint = primary.get("resource_hint") or {}
+    job = attempt.get("job") or {}
+    node = hint.get("exclude_nodes") or job.get("node_list") or "its node"
+    which = f" (job {job['job_id']})" if job.get("job_id") else ""
+    return (
+        f"The smoke job{which} died on {node} before it started, so this check is inconclusive. Run onboard "
+        "again: the next job may land on another node (onboard cannot exclude one). If it dies the same way, "
+        f"on {node} or elsewhere, give both job ids to cluster support."
+    )
+
+
 def _attempt_line(data: dict[str, Any]) -> str:
     aid = data.get("focus_attempt_id")
     a = next((x for x in data.get("attempts") or [] if x.get("attempt_id") == aid), None)
@@ -2985,5 +3007,13 @@ def onboard(
     )
     if data.get("diagnosis"):
         out(V.render_diagnosis(data["diagnosis"]))
-    out(V.next_steps([f"hpclab logs {aid} --stderr --tail 100", f"hpclab inspect {run_id}"]))
+    first = f"hpclab logs {aid} --stderr --tail 100"
+    launch_hint = _launch_failure_hint(data, a)
+    if launch_hint:
+        # there are no logs to read: the next step is the same command again
+        out(V.T(f"  {launch_hint}", "yellow"))
+        first = f"hpclab onboard {cluster_id}"
+        first += f" --partition {partition}" if partition else ""
+        first += f" --gpu-type {gpu_type}" if gpu_type else ""
+    out(V.next_steps([first, f"hpclab inspect {run_id}"]))
     raise typer.Exit(EXIT_ERROR)

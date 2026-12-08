@@ -101,6 +101,13 @@ compatibility).
   accounting had caught up on a real cluster. It waits up to 300 s while outputs are validated.
 - **Requested checkpoints.** A job stopped by hpclab's own checkpoint request was diagnosed as a
   walltime stop. It is reported as stopped on request, and the suggestion is to resume.
+- **Jobs that die at launch.** A job that Slurm ended seconds after it started, before hpclab's
+  wrapper wrote a status or a line of output, was diagnosed as "Killed by signal 53": true, and
+  nothing to act on. It is now `launch_failed`: the diagnosis says the program never started,
+  keeps Slurm's state, exit code and reason as evidence, and names the node. `run_recover` keeps
+  that node out of the next attempt at once, and `hpclab onboard` says the check is inconclusive
+  and to run it again. A launch failure is an infrastructure failure, so it does not trip the
+  circuit breaker.
 - **GPU type names.** `titanx` did not match "NVIDIA GeForce GTX TITAN X", so a correct job was
   flagged as environment drift. Names are compared without spaces and punctuation.
 - **Examples written for one site.** The demo's next steps, the MCP parameter docs, the skills

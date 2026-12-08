@@ -21,6 +21,12 @@ Ranking rules (why the first item is the primary cause):
 5. Generic file/permission lines are common harmless noise: when an unexplained traceback ends
    the log, they are capped at medium. Side observations (a transient fp16 NaN) never become
    the primary cause of a failed job; ``unknown_failure`` does.
+6. A job the scheduler calls FAILED within ``_LAUNCH_MAX_ELAPSED_S`` of starting on a known
+   node, without a ``status.json`` and without a byte in either log, ended before the wrapper
+   ran: ``launch_failed``, a failure of that node's job launch and never of the program. It is
+   the last of the stop causes, so every cause the scheduler names goes first, and it is only
+   inferred when the caller *knows* the logs are missing or empty (``stdout_exists`` /
+   ``stderr_exists``): an empty tail alone also means "not read".
 
 Every item carries at most five redacted evidence lines (<= 300 chars each) so a human or LLM can
 check the claim. Suggested strategies never hide semantic changes: shrinking the batch after a
@@ -101,6 +107,7 @@ RESOURCE_HINT_KEYS: frozenset[str] = frozenset(
 _TITLES: dict[str, str] = {
     "preempted": "Preempted by the scheduler",
     "node_fail": "Node failure",
+    "launch_failed": "Job failed at launch, before the program started",
     "host_oom": "Host memory (RAM) exhausted",
     "timeout": "Walltime limit reached",
     "cancelled": "Cancelled",
@@ -134,6 +141,7 @@ DIAGNOSIS_CODES: frozenset[str] = frozenset(_TITLES)
 CODE_CATEGORY: dict[str, Category] = {
     "preempted": "infrastructure",
     "node_fail": "infrastructure",
+    "launch_failed": "infrastructure",
     "gpu_hardware_error": "infrastructure",
     "nfs_stale": "infrastructure",
     "host_oom": "resources",
@@ -170,6 +178,7 @@ _RANK: dict[str, int] = {
     "host_oom": 2,
     "timeout": 3,
     "cancelled": 4,
+    "launch_failed": 5,
     "gpu_hardware_error": 10,
     "nfs_stale": 11,
     "env_guard_failed": 12,
@@ -244,6 +253,10 @@ class AttemptFacts(_Frozen):
     # hpclab itself sent the checkpoint signal (run_cancel mode='request_checkpoint' was sent or
     # confirmed): a signal stop is then the requested pause, not a walltime problem.
     checkpoint_requested: bool = False
+    # What reading the job's logs found: False = no such file, True = the file was read (it may be
+    # empty), None = not read or unreadable. An empty tail alone never means "no output".
+    stdout_exists: bool | None = None
+    stderr_exists: bool | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -829,7 +842,7 @@ _Outcome = Literal["pending", "active", "succeeded", "failed", "unknown"]
 class _Stop:
     """Why the scheduler (not the program) ended the job."""
 
-    code: Literal["timeout", "preempted", "node_fail", "host_oom", "cancelled"]
+    code: Literal["timeout", "preempted", "node_fail", "host_oom", "cancelled", "launch_failed"]
     confidence: Confidence
     evidence: tuple[str, ...]
     node: str | None = None
@@ -996,7 +1009,8 @@ def _sched_line(f: AttemptFacts) -> str:
 
 
 def _stop_cause(ctx: _Ctx) -> _Stop | None:
-    """The external stop cause, from the scheduler state first and ``slurmstepd`` markers second."""
+    """The external stop cause, from the scheduler state first and ``slurmstepd`` markers second;
+    failing both, a job that left no trace of the wrapper ended at launch (``_launch_failure``)."""
     f, st = ctx.facts, ctx.facts.scheduler_state
     sched = (ctx.sched_line,)
     marker = ctx.hits("_cancel_marker")[-1] if ctx.has("_cancel_marker") else None
@@ -1043,7 +1057,43 @@ def _stop_cause(ctx: _Ctx) -> _Stop | None:
     # stale or missing state, never a FAILED one reported by the scheduler.
     if marker is not None and not why and marker.match["scope"] == "JOB" and st is not SchedulerState.FAILED:
         return _Stop("cancelled", "medium", sched + mev, mnode)
-    return None
+    return _launch_failure(ctx)
+
+
+# A job that dies at launch is gone within Slurm's own launch and kill timeouts (defaults:
+# BatchStartTimeout 10 s, KillWait 30 s, UnkillableStepTimeout 60 s). After longer than this
+# without any file, "deleted" or "not visible from the login node" explain the facts as well.
+_LAUNCH_MAX_ELAPSED_S = 120
+# Slurm ends a batch job whose stdout/stderr file it could not open ("IO setup failed") with
+# exit 0:53 (SchedMD ticket 13835); older releases reported 1:0 for it.
+_IO_SETUP_FAILED_SIGNAL = 53
+
+
+def _launch_failure(ctx: _Ctx) -> _Stop | None:
+    """The job ended before hpclab's wrapper started: FAILED soon after it started on a known
+    node, no ``status.json`` and no output. Every fact must be known: a log that was not read, an
+    unknown elapsed time or an unassigned node leave the diagnosis to the other builders."""
+    f = ctx.facts
+    if f.scheduler_state is not SchedulerState.FAILED or f.app_state is not AppState.NOT_STARTED:
+        return None
+    if f.stdout_exists is None or f.stderr_exists is None or not ctx.logs.empty:
+        return None
+    if ctx.node_label is None or f.elapsed_s is None or f.elapsed_s > _LAUNCH_MAX_ELAPSED_S:
+        return None
+    if f.checkpoint_requested or ctx.signal in _WARNING_SIGNALS:
+        return None  # a signal hpclab or the walltime warning sent: _b_warning_signal explains it
+    files = (("logs/stdout.log", f.stdout_exists), ("logs/stderr.log", f.stderr_exists))
+    found = "attempt dir: no " + ", no ".join(
+        ["status.json", *(name for name, exists in files if not exists)]
+    )
+    empty = [name for name, exists in files if exists]
+    if empty:
+        found += "; " + " and ".join(empty) + (" are empty" if len(empty) > 1 else " is empty")
+    reason = (f.reason or "").strip()
+    evidence = [ctx.sched_line]
+    if reason and reason.lower() != "none":
+        evidence.append(_evidence_line("scheduler: reason=", reason))
+    return _Stop("launch_failed", "medium", (*evidence, found))
 
 
 # ---------------------------------------------------------------------------
@@ -1291,6 +1341,47 @@ def _b_node_fail(ctx: _Ctx) -> _Draft | None:
         "scheduler",
         True,
         title,
+    )
+
+
+def _b_launch_failed(ctx: _Ctx) -> _Draft | None:
+    """The job ended before the wrapper started (see ``_launch_failure``): say what is known (the
+    program never ran), what is usual (a fault of the node's job launch) and keep the node out of
+    the next attempt. Medium: the first is certain, the second is inferred from one failure."""
+    stop = ctx.stop
+    if stop is None or stop.code != "launch_failed":
+        return None
+    f = ctx.facts
+    when = f"{f.elapsed_s} s after it started" if f.elapsed_s else "as soon as it started"
+    no_log_file = f.stdout_exists is False and f.stderr_exists is False
+    if no_log_file:
+        seen = "before hpclab's wrapper ran: there is no status file and no stdout or stderr"
+    else:
+        seen = (
+            "before hpclab's wrapper wrote anything: there is no status file and nothing in stdout or stderr"
+        )
+    parts = [
+        f"The job ended {when} on {ctx.node_label}, {seen}.",
+        "Your program did not start, so this is not a bug in it.",
+    ]
+    if f.exit_signal == _IO_SETUP_FAILED_SIGNAL and not (f.stdout_exists and f.stderr_exists):
+        # "not reachable" covers a filesystem that is not mounted on the node as well as a run
+        # directory that no compute node can see; one failure cannot tell the two apart
+        where = "from that node" if ctx.node else "from one of those nodes"
+        parts.append(
+            f"Slurm reports signal {_IO_SETUP_FAILED_SIGNAL} when it cannot open the job's output files: their "
+            f"directory was probably not reachable, or not writable, {where}."
+        )
+    else:
+        parts.append(
+            "The usual causes are on the node: a failed prolog, cgroup or container setup, or a filesystem that "
+            "was not mounted."
+        )
+    hint: dict[str, str] = {}
+    text = " ".join(parts) + ctx.node_hint(hint)
+    strategies: list[Strategy] = [*_ckpt_strategies(ctx, "retry"), "contact_support"]
+    return _Draft(
+        "launch_failed", stop.confidence, list(stop.evidence), text, strategies, hint, "scheduler", True
     )
 
 
@@ -1982,7 +2073,8 @@ def _b_nccl(ctx: _Ctx) -> _Draft | None:
 
 
 def _b_segfault(ctx: _Ctx) -> _Draft | None:
-    from_exit = ctx.signal == 11
+    # at launch nothing of the program ran, so signal 11 was not raised by its native code
+    from_exit = ctx.signal == 11 and not (ctx.stop is not None and ctx.stop.code == "launch_failed")
     if not from_exit and not ctx.has("segfault"):
         return None
     evidence = ([ctx.sched_line] if from_exit else []) + ctx.evidence("segfault")
@@ -2242,6 +2334,7 @@ _BUILDERS: tuple[_BuilderFn, ...] = (
     _b_timeout,
     _b_preempted,
     _b_node_fail,
+    _b_launch_failed,
     _b_cancelled,
     _b_warning_signal,
     _b_host_oom,
@@ -2384,7 +2477,14 @@ def _apply_history(facts: AttemptFacts, draft: _Draft) -> None:
             "unlikely to help."
         )
     strategies: list[Strategy] = [s for s in draft.strategies if s != "retry"]
-    if draft.code in ("node_fail", "gpu_hardware_error", "nfs_stale", "segfault", "nccl_error"):
+    if draft.code in (
+        "node_fail",
+        "launch_failed",
+        "gpu_hardware_error",
+        "nfs_stale",
+        "segfault",
+        "nccl_error",
+    ):
         strategies = [s for s in strategies if s != "contact_support"]
         strategies.insert(min(1, len(strategies)), "contact_support")
     if "retry" in draft.strategies:

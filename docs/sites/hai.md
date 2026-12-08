@@ -277,7 +277,9 @@ How hpclab uses them:
 * Known issues are **reported, not auto-applied**. While the `haic-hgx-2` entry is active, add
   `exclude_nodes: [haic-hgx-2]` to `resources` for long jobs. Independently, `run_recover`'s
   `retry` excludes nodes where two or more of your attempts failed within the last 72 hours (a
-  single failure is reported as suspect, never excluded silently).
+  single failure is reported as suspect, never excluded silently). The exception is a job that
+  failed at launch (`launch_failed`: no status file and no log output): its node is excluded
+  from that run's next attempt at once.
 * An **expired** fact is treated as unknown: after 2026-11-30 the driver check becomes
   `unchecked` ("no current driver_cuda fact in the profile") instead of trusting an old number.
   To renew a fact, verify it (e.g. `nvidia-smi` inside a job), then update `expires_at`,

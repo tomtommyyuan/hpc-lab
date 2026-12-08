@@ -248,7 +248,8 @@ TOOLS: list[ToolSpec] = [
         title="Plan a recovery",
         description=(
             "Diagnose a stopped attempt and build a recovery execution plan for the SAME run — never submits. "
-            "strategy: retry (same resources; excludes nodes implicated by 2+ attempts), resume (from a "
+            "strategy: retry (same resources; excludes nodes implicated by 2+ attempts, and at once the node "
+            "where this attempt's job failed at launch), resume (from a "
             "validated checkpoint; may first create a checkpoint probe run to submit), adjust_resources (e.g. "
             "more mem after host_oom, more time after timeout; resource_patch or the diagnosis hint). Default: "
             "the strategy the diagnosis suggests. Returns eligible, blocking reasons, diagnosis, the new "
