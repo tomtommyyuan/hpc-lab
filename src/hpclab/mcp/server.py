@@ -1240,8 +1240,11 @@ def _r_workflow_cancel(d: dict[str, Any], env: dict[str, Any], args: dict[str, A
     return out
 
 
-def _usage_stats(s: dict[str, Any]) -> str:
-    parts = [f"{s.get('jobs')} jobs", _gh(s.get("gpu_hours")) + " allocated"]
+def _usage_stats(s: dict[str, Any], *, lower_bound: bool = False) -> str:
+    parts = [
+        f"{s.get('jobs')} jobs",
+        ("at least " if lower_bound else "") + _gh(s.get("gpu_hours")) + " allocated",
+    ]
     if s.get("gpu_hours_by_state"):
         parts.append("by state " + ", ".join(f"{k} {_num(v)}" for k, v in s["gpu_hours_by_state"].items()))
     if s.get("wasted_gpu_hours_by_cause"):
@@ -1262,8 +1265,12 @@ def _r_usage(d: dict[str, Any], env: dict[str, Any], args: dict[str, Any]) -> Li
         f"{d.get('scope')} usage on {d.get('cluster_id')} ({d.get('account') or d.get('user')}), {d.get('since')} → {d.get('until')}; "
         f"visibility {d.get('visibility')} (PrivateData {d.get('private_data') or '?'})"
     ]
+    # Accounting has no record of jobs hpclab ran: said before the totals, which are a lower bound.
+    behind = ((d.get("details") or {}).get("ledger_check") or {}).get("message")
+    if behind:
+        out.append(f"{behind}; do not present these totals as complete")
     for k, s in (d.get("totals") or {}).items():
-        out.append(f"total ({k}): {_usage_stats(s)}")
+        out.append(f"total ({k}): {_usage_stats(s, lower_bound=bool(behind))}")
     if d.get("visibility") != "full" and d.get("scope") == "account":
         out.append(
             "other users' jobs are not visible: there is no lab total; do not present these numbers as the lab's usage"

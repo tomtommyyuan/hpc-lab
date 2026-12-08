@@ -72,6 +72,13 @@ compatibility).
   A pending job without a reason code no longer shows `None:`.
 - **Idle GPU count.** `cluster inspect` summed idle GPUs over partitions and counted a node once
   for each partition it belongs to. It counts each node once.
+- **Usage reports that called stale accounting complete.** slurmdbd can stop ingesting while
+  `sacct` keeps answering, and `usage_report` then returned `coverage.complete: true` with totals
+  that lacked the recent days, including jobs hpclab itself had run. Every report is now checked
+  against the ledger: when accounting has no record of a job hpclab ran in the window and saw
+  end more than the accounting lag ago, coverage is incomplete (`sacct` is `stale`), and the
+  CLI, the MCP text and the digest give the GPU-hours as a lower bound. No day is cached while a
+  job is missing. Jobs submitted outside hpclab cannot be checked this way.
 - **`grid --watch` during validation.** The watch quit 60 s after the last job ended, before
   accounting had caught up on a real cluster. It waits up to 300 s while outputs are validated.
 - **Requested checkpoints.** A job stopped by hpclab's own checkpoint request was diagnosed as a

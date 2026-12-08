@@ -21,10 +21,24 @@ Honesty rules
   checkpoint is not waste.
 * A source that fails is reported in ``coverage`` (partial windows) or raised (all failed /
   unsupported); an empty window is only "no usage" when accounting answered.
+* Accounting that answers is not accounting that is up to date: slurmdbd can be days behind
+  while ``sacct`` returns no error, only fewer jobs. The one independent record hpclab has is
+  its ledger, so every report is cross-checked against it (``details.ledger_check``): a job
+  hpclab submitted, saw run and saw end more than ``max(accounting_lag, 5 min)`` ago must have
+  an accounting record if it ran inside the window and the query covers it (this cluster, this
+  user, the account asked for). When some have none, coverage is incomplete (source ``sacct``
+  is ``stale``), ``coverage.missing`` says how many, and the GPU-hours are a lower bound.
+  This detects ONE kind of staleness, the kind hpclab has a job of its own to show for. Jobs
+  submitted outside hpclab cannot be cross-checked: a window without a finished hpclab job is
+  not checked at all, and "complete" then only means that accounting answered.
 
 Cost control: sacct windows are at most 31 days per call; whole UTC days older than
 ``max(accounting_lag, 1 h)`` whose records are all terminal are cached in ``report_cache``
-(key per day), so a repeated report only re-reads the live tail.
+(key per day), so a repeated report only re-reads the live tail. The cross-check decides
+finality as well: a day that lacks an hpclab job that ran in it is not written and, if it was
+written before the job could be checked, not read back; and while any hpclab job of the fetched
+days is missing, none of those days is kept (a day that looks complete may have been read while
+accounting was already behind).
 """
 
 from __future__ import annotations
@@ -56,7 +70,19 @@ log = logging.getLogger("hpclab.usage")
 MAX_WINDOW_DAYS = 93
 SACCT_MAX_DAYS = 31
 FINALIZE_MARGIN_S = 3600.0
-CACHE_PREFIX = "usage:v1:"
+# Ledger cross-check: a finished hpclab job must be in accounting once it ended
+# max(policy.accounting_lag_s, this floor) ago. The floor is for profiles with a lag of seconds:
+# a record that is a minute late is not an accounting outage. It must not exceed
+# FINALIZE_MARGIN_S: a job that ended in a day old enough to cache is then old enough to check.
+ACCOUNTING_GRACE_FLOOR_S = 300.0
+# A job is only expected from a query whose time range it overlaps by more than this: ledger and
+# accounting times are both Slurm's, but they are read at different moments and rounded.
+EDGE_SLACK_S = 60.0
+MISSING_JOB_IDS_MAX = 20
+CACHE_FAMILY = "usage:"
+# v2: days are cached only when the ledger cross-check has nothing against them. v1 entries were
+# written without it (some perhaps while accounting was behind); they are never read and expire.
+CACHE_PREFIX = f"{CACHE_FAMILY}v2:"
 CACHE_TTL = timedelta(days=30)
 DEFAULT_WINDOW = timedelta(days=7)
 
@@ -178,6 +204,24 @@ class NowSection(BaseModel):
     note: str | None = None
 
 
+class LedgerCheck(BaseModel):
+    """Accounting cross-checked against the jobs hpclab itself ran (module docstring).
+
+    ``jobs_missing == 0`` says that accounting has every finished hpclab job of the window, not
+    that it is up to date: with ``jobs_checked == 0`` nothing could be checked."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    jobs_checked: int = 0  # finished hpclab jobs the accounting query had to return
+    jobs_missing: int = 0  # ... of which accounting returned no record
+    missing_job_ids: list[str] = Field(default_factory=list)  # oldest end first, at most 20
+    grace_s: float = 0.0  # a job is checked once it ended, and hpclab saw it end, this long ago
+    newest_accounting_record_at: str | None = None  # latest End among the records returned
+    # its End by the ledger, or when hpclab saw it ended if the ledger has no End
+    oldest_missing_job_ended_at: str | None = None
+    message: str | None = None  # the line in coverage.missing; None when nothing is missing
+
+
 class UsageDetails(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -194,6 +238,7 @@ class UsageDetails(BaseModel):
     failed_windows: list[str]
     # not queried because the request time budget ran out; a re-run continues from the cache
     skipped_windows: list[str] = Field(default_factory=list)
+    ledger_check: LedgerCheck = Field(default_factory=LedgerCheck)
 
 
 class UsageData(BaseModel):
@@ -225,7 +270,8 @@ class UsageData(BaseModel):
     def summary(self) -> str:
         key = "account" if "account" in self.totals else "self"
         t = self.totals.get(key)
-        hours = f"{t.gpu_hours:.1f} GPU-h over {t.jobs} job(s)" if t else "no data"
+        low = "at least " if self.details.ledger_check.jobs_missing else ""
+        hours = f"{low}{t.gpu_hours:.1f} GPU-h over {t.jobs} job(s)" if t else "no data"
         who = f"account {self.account}" if self.scope == "account" else f"user {self.user}"
         vis = "" if self.visibility == "full" else f" [visibility {self.visibility}: your jobs only]"
         return f"{who}, {self.since[:10]}..{self.until[:10]}: {hours}{vis}"
@@ -320,6 +366,129 @@ def _terminal(seg: Seg) -> bool:
     return seg.end is not None and seg.state in TERMINAL_STATES
 
 
+# ---------------------------------------------------------------------------
+# Ledger cross-check: the jobs hpclab ran must be among the records accounting returned
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _LedgerJob:
+    """A job hpclab submitted, saw run and saw end (a terminal attempt of the ledger)."""
+
+    job_id: str
+    start: datetime
+    end: datetime | None  # None: the ledger has no End, only the moment it saw the terminal state
+    ended_by: datetime  # End, or that moment: the latest the job can have ended
+
+    def ran_in(self, lo: datetime, hi: datetime) -> bool:
+        """Did it certainly run inside ``[lo, hi]``, by more than the edge slack? Then an
+        accounting query for that range returns its record."""
+        slack = timedelta(seconds=EDGE_SLACK_S)
+        if self.start >= hi - slack:
+            return False
+        if self.end is None:
+            return self.start >= lo + slack  # it may have ended any time after it started
+        return self.end > lo + slack
+
+
+def _when(value: Any) -> datetime | None:
+    try:
+        return parse_iso(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _ledger_account(row: dict[str, Any]) -> str | None:
+    """The Slurm account the ledger has for an attempt: the one the scheduler last reported for
+    its job, else the ``--account`` of its execution plan. None: the ledger does not know (the
+    job ran under whatever the default was at the time)."""
+    seen = jload(row["last_observation_json"], None)
+    if isinstance(seen, dict) and seen.get("account"):
+        return str(seen["account"])
+    plan = jload(row["plan_json"], None)
+    resources = plan.get("resources") if isinstance(plan, dict) else None
+    if isinstance(resources, dict) and resources.get("account"):
+        return str(resources["account"])
+    return None
+
+
+def _ledger_jobs(
+    ctx: ServiceContext,
+    *,
+    cluster_id: str,
+    owner: str,
+    account: str | None,
+    since: datetime,
+    ended_before: datetime,
+) -> list[_LedgerJob]:
+    """The finished hpclab jobs that an accounting query for ``owner`` on this cluster (and for
+    ``account``, when it filters on one) has to return if they ran in its time range; oldest
+    end first.
+
+    Only what the ledger can show: the attempt is terminal (hpclab saw the job end), the job ran
+    (a start time, and nodes or elapsed time: a job cancelled while pending used nothing), it
+    was submitted as ``owner`` and, when an account is asked for, it ran under that account. A
+    job whose owner or account the ledger does not know is left out, like a job of another
+    cluster: nothing shows that the query covers it. A requeued job is judged by its last run.
+
+    ``ended_before`` is now minus the accounting grace. Both the job's End and the moment hpclab
+    saw it ended must be older: End is the cluster's clock, and a skewed one would make a job
+    that just ended look long gone; the moment hpclab saw it is this machine's clock, as now is."""
+    rows = ctx.db.all(
+        "SELECT a.job_id, a.start_time, a.end_time, a.terminal_at, a.node_list, a.elapsed_s, "
+        "a.last_observation_json, p.plan_json "
+        "FROM attempts a LEFT JOIN execution_plans p ON p.exec_plan_hash = a.exec_plan_hash "
+        "WHERE a.cluster_id=? AND a.phase='terminal' AND a.job_id IS NOT NULL AND a.job_owner=? "
+        # terminal_at is this machine's clock, End the cluster's: a day covers any skew
+        "AND COALESCE(a.terminal_at, a.updated_at) >= ?",
+        [cluster_id, owner, iso(since - timedelta(days=1))],
+    )
+    want = account.lower() if account else None
+    jobs: dict[str, _LedgerJob] = {}
+    for r in rows:
+        start, end, seen = _when(r["start_time"]), _when(r["end_time"]), _when(r["terminal_at"])
+        if start is None or not (r["node_list"] or (r["elapsed_s"] or 0) > 0):
+            continue
+        ended = end or seen
+        if ended is None or (end is not None and end <= start):
+            continue
+        if max(ended, seen or ended) > ended_before:
+            continue
+        if want is not None and (_ledger_account(r) or "").lower() != want:
+            continue
+        job = _LedgerJob(job_id=str(r["job_id"]), start=start, end=end, ended_by=ended)
+        known = jobs.get(job.job_id)
+        if known is None or job.ended_by > known.ended_by:
+            jobs[job.job_id] = job
+    return sorted(jobs.values(), key=lambda j: (j.ended_by, j.job_id))
+
+
+def _expected(jobs: Iterable[_LedgerJob], ranges: Sequence[tuple[datetime, datetime]]) -> list[_LedgerJob]:
+    """The jobs that ran inside one of the time ranges accounting answered for."""
+    return [j for j in jobs if any(j.ran_in(lo, hi) for lo, hi in ranges)]
+
+
+def _unaccounted(jobs: Iterable[_LedgerJob], segs: Iterable[Seg]) -> list[_LedgerJob]:
+    """The jobs that none of these accounting records belongs to. Only the job id decides: the
+    records of a requeued job carry later submit times, and a record that disagrees with the
+    ledger about a time is still a record."""
+    have: set[str] = set()
+    for s in segs:
+        have.update((s.job_id, s.job_key))
+    return [j for j in jobs if j.job_id not in have]
+
+
+def _merged(ranges: Iterable[tuple[datetime, datetime]]) -> list[tuple[datetime, datetime]]:
+    """Touching time ranges joined, so that the edge slack applies at real edges only."""
+    out: list[tuple[datetime, datetime]] = []
+    for lo, hi in sorted(ranges):
+        if out and lo <= out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], hi))
+        else:
+            out.append((lo, hi))
+    return out
+
+
 @dataclass
 class _Fetch:
     segs: list[Seg] = field(default_factory=list)
@@ -331,6 +500,8 @@ class _Fetch:
     skipped: list[str] = field(default_factory=list)
     errors: list[HpcLabError] = field(default_factory=list)
     coverage: Coverage = field(default_factory=Coverage)
+    # the time ranges accounting answered for (cached days and sacct windows that were read)
+    answered: list[tuple[datetime, datetime]] = field(default_factory=list)
 
 
 def _day_key(cluster_id: str, scope_key: str, day: datetime) -> str:
@@ -353,25 +524,38 @@ def _fetch(
     end: datetime,
     lag_s: float,
     deadline: float | None = None,
+    ledger: Sequence[_LedgerJob] = (),
 ) -> _Fetch:
     """Accounting records overlapping ``[start, end]``: finalized whole days from the cache,
     the rest from sacct (<= 31 days per call). Network I/O happens outside any transaction.
 
     ``deadline`` (``ctx.clock.monotonic()`` value): once passed, no further sacct window is
     started (the first always is); those windows are reported in ``skipped``. Finalized days
-    already read are cached, so a re-run continues where this one stopped."""
+    already read are cached, so a re-run continues where this one stopped.
+
+    ``ledger`` (``_ledger_jobs``) decides with the records what is final. A day is cached, and a
+    cached day is used, only if it holds every ledger job that ran in it: one that does not was
+    written while accounting lacked the job, and is read again. And if, after reading, a ledger
+    job is still missing from what accounting answered for, accounting is behind: nothing is
+    cached and the cached days of this fetch are dropped, because the ones that look complete
+    may have been read while it was behind as well."""
     now = ctx.clock.now()
     out = _Fetch()
+    one_day = timedelta(days=1)
     boundary = floor_day(now - timedelta(seconds=max(lag_s, FINALIZE_MARGIN_S)))
     days: list[datetime] = []
     d = floor_day(start)
     while d < min(end, boundary):
         days.append(d)
-        d += timedelta(days=1)
+        d += one_day
 
+    def lacks_a_job(day: datetime, day_segs: Sequence[Seg]) -> bool:
+        return bool(_unaccounted(_expected(ledger, [(day, day + one_day)]), day_segs))
+
+    keys = {_day_key(cluster_id, scope_key, day): day for day in days}
     cached: dict[datetime, list[Seg]] = {}
+    distrusted: list[str] = []  # cached days that lack a ledger job
     if days:
-        keys = {_day_key(cluster_id, scope_key, day): day for day in days}
         marks = ",".join("?" for _ in keys)
         rows = ctx.db.all(
             f"SELECT cache_key, payload_json, expires_at FROM report_cache WHERE cache_key IN ({marks})",
@@ -383,10 +567,16 @@ def _fetch(
                 continue
             payload = jload(r["payload_json"], {}) or {}
             try:
-                cached[keys[r["cache_key"]]] = [Seg.from_json(x) for x in payload.get("segments", [])]
-                out.users_seen.update(payload.get("users", []))
+                day_segs = [Seg.from_json(x) for x in payload.get("segments", [])]
+                users_day = [str(u) for u in payload.get("users", [])]
             except (TypeError, ValueError, KeyError):
                 log.warning("ignoring unreadable usage cache entry %s", r["cache_key"])
+                continue
+            if lacks_a_job(keys[r["cache_key"]], day_segs):
+                distrusted.append(r["cache_key"])
+                continue
+            cached[keys[r["cache_key"]]] = day_segs
+            out.users_seen.update(users_day)
     out.cached_days = len(cached)
     if cached:
         for segs in cached.values():
@@ -413,6 +603,7 @@ def _fetch(
         windows.append((max(start, boundary), end, []))
 
     to_cache: list[tuple[str, dict[str, Any]]] = []
+    read: list[tuple[datetime, datetime]] = []
     for lo, hi, win_days in windows:
         label = _label(lo, hi)
         if deadline is not None and (out.queried or out.failed) and ctx.clock.monotonic() >= deadline:
@@ -432,14 +623,15 @@ def _fetch(
         observed = ctx.clock.now()
         out.sacct_calls += 1
         out.queried.append(label)
+        read.append((lo, hi))
         out.coverage.add("sacct", "ok", observed_at=iso(observed), detail=label)
         segs = [seg_from_record(r, observed) for r in records]
         out.users_seen.update(s.user for s in segs)
         out.segs.extend(segs)
         for day in win_days:
-            day_end = day + timedelta(days=1)
+            day_end = day + one_day
             in_day = [s for s in segs if s.ran and _overlaps(s, day, day_end)]
-            if all(_terminal(s) for s in in_day):
+            if all(_terminal(s) for s in in_day) and not lacks_a_job(day, in_day):
                 users_day = sorted({s.user for s in segs})
                 to_cache.append(
                     (
@@ -447,9 +639,24 @@ def _fetch(
                         {"segments": [s.to_json() for s in in_day], "users": users_day},
                     )
                 )
-    if to_cache:
+    # A window that failed or was skipped is not judged: what is missing there is the window.
+    out.answered = _merged([*((day, day + one_day) for day in cached), *read])
+    drop = distrusted
+    behind = _unaccounted(_expected(ledger, out.answered), out.segs)
+    if behind:
+        # No day is final while accounting is behind, the ones used above included.
+        to_cache, drop = [], list(keys)
+        log.info(
+            "accounting of %s has no record of %d hpclab job(s): no usage day is cached",
+            cluster_id,
+            len(behind),
+        )
+    if drop or to_cache:
         expires = iso(now + CACHE_TTL)
         with ctx.db.tx(source="api") as tx:
+            if drop:
+                marks = ",".join("?" for _ in drop)
+                tx.execute(f"DELETE FROM report_cache WHERE cache_key IN ({marks})", drop)
             for key, payload in to_cache:
                 tx.execute(
                     "INSERT INTO report_cache(cache_key, payload_json, created_at, expires_at) VALUES (?, ?, ?, ?) "
@@ -468,6 +675,44 @@ def _chunk_days(days: list[datetime]) -> list[tuple[datetime, datetime, list[dat
         part = days[i : i + SACCT_MAX_DAYS]
         out.append((part[0], part[-1] + timedelta(days=1), part))
     return out
+
+
+def _minute(dt: datetime) -> str:
+    return dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%MZ")
+
+
+def _ledger_check(
+    ledger: Sequence[_LedgerJob], fetched: _Fetch, *, start: datetime, end: datetime, grace_s: float
+) -> LedgerCheck:
+    """The cross-check for the report's window: the ledger jobs that ran in the part of
+    ``[start, end]`` accounting answered for, against every record it returned. (``_fetch``
+    applies the same test to the whole days it read, which reach beyond the window.)"""
+    ranges = [(max(lo, start), min(hi, end)) for lo, hi in fetched.answered if lo < end and hi > start]
+    checked = _expected(ledger, ranges)
+    missing = _unaccounted(checked, fetched.segs)
+    ends = [s.end for s in fetched.segs if s.end is not None]
+    newest = max(ends) if ends else None
+    check = LedgerCheck(
+        jobs_checked=len(checked),
+        jobs_missing=len(missing),
+        missing_job_ids=[j.job_id for j in missing[:MISSING_JOB_IDS_MAX]],
+        grace_s=grace_s,
+        newest_accounting_record_at=iso(newest) if newest is not None else None,
+    )
+    if missing:
+        oldest = missing[0].ended_by  # the ledger jobs come oldest end first
+        check.oldest_missing_job_ended_at = iso(oldest)
+        # What accounting did return only makes the line more useful; it decides nothing.
+        seen = (
+            f"the newest accounting record ends {_minute(newest)}"
+            if newest is not None
+            else "accounting returned no finished job for this window"
+        )
+        check.message = (
+            f"Slurm accounting has no record of {len(missing)} of {len(checked)} job(s) hpclab ran in this "
+            f"window ({seen}, the oldest missing job ended {_minute(oldest)}): GPU-hours are a lower bound"
+        )
+    return check
 
 
 def dedupe(segs: Iterable[Seg]) -> list[Seg]:
@@ -792,7 +1037,14 @@ def usage_report(
     (default: the last 7 days; ``since``/``until`` take ISO dates/times or ``7d``/``24h``/``30m``;
     at most 93 days). Grouped by ``group_by`` (default user for accounts, partition for self),
     with waste by cause, queue wait and walltime accuracy. ``visibility`` says whether other
-    users' jobs were visible; a ``self_only`` report has no account total."""
+    users' jobs were visible; a ``self_only`` report has no account total.
+
+    Accounting can be behind without saying so, so what it returned is cross-checked against the
+    ledger (``details.ledger_check``): if it has no record of a job hpclab ran in the window and
+    saw end more than the accounting lag ago, coverage is incomplete and the GPU-hours are a
+    lower bound. This finds one kind of staleness only, the kind that hides a job hpclab knows
+    about. Jobs submitted outside hpclab cannot be cross-checked: without a finished hpclab job
+    in the window, complete coverage means that accounting answered, not that it is current."""
     rc = ctx.clusters.get(cluster_id)
     now = ctx.clock.now()
     # Stop starting sacct windows after 85% of the request deadline (like cluster_inspect).
@@ -822,6 +1074,17 @@ def usage_report(
         if scope == "account"
         else f"user={me}" + (f",account={acct}" if acct else "")
     )
+    # My finished hpclab jobs that this query covers: with scope="account" other users' jobs are
+    # asked for too, but the ledger only knows mine.
+    grace_s = max(lag_s, ACCOUNTING_GRACE_FLOOR_S)
+    ledger = _ledger_jobs(
+        ctx,
+        cluster_id=cluster_id,
+        owner=me,
+        account=acct,
+        since=floor_day(start),
+        ended_before=now - timedelta(seconds=grace_s),
+    )
 
     fetched = _fetch(
         ctx,
@@ -834,7 +1097,9 @@ def usage_report(
         end=end,
         lag_s=lag_s,
         deadline=budget_deadline,
+        ledger=ledger,
     )
+    check = _ledger_check(ledger, fetched, start=start, end=end, grace_s=grace_s)
     segs = dedupe(fetched.segs)
     visibility, vis_note = visibility_for(
         scope=scope, me=me, users_seen=fetched.users_seen, private_data=caps.private_data
@@ -868,6 +1133,15 @@ def usage_report(
         coverage.complete = False
         coverage.add("sacct", "skipped", detail=f"{len(fetched.skipped)} window(s) not read: time budget")
         coverage.missing.extend(f"sacct window {w} (not read: time budget)" for w in fetched.skipped)
+    if check.message:
+        # sacct answered, but not with everything it should have: "stale", never "ok".
+        coverage.add(
+            "sacct",
+            "stale",
+            observed_at=iso(now),
+            detail=f"no record of {check.jobs_missing} of {check.jobs_checked} job(s) hpclab ran in this window",
+        )
+        coverage.missing.append(check.message)
     if visibility == "self_only":
         coverage.complete = False
         coverage.missing.append("other users' jobs (hidden by PrivateData or not confirmable)")
@@ -918,6 +1192,7 @@ def usage_report(
         queried_windows=fetched.queried,
         failed_windows=fetched.failed,
         skipped_windows=fetched.skipped,
+        ledger_check=check,
     )
     return UsageData(
         cluster_id=cluster_id,
@@ -998,9 +1273,9 @@ def periodic_tasks() -> list[Any]:
 
 
 def gc_cache(ctx: ServiceContext) -> None:
-    """Drop expired usage cache entries (only this module's keys)."""
+    """Drop expired usage cache entries (only this module's keys, of every key version)."""
     with ctx.db.tx(source="worker") as tx:
         tx.execute(
             "DELETE FROM report_cache WHERE cache_key LIKE ? AND expires_at IS NOT NULL AND expires_at <= ?",
-            (f"{CACHE_PREFIX}%", tx.now),
+            (f"{CACHE_FAMILY}%", tx.now),
         )
