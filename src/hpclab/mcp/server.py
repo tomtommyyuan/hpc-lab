@@ -2289,14 +2289,18 @@ PROMPTS: dict[str, tuple[str, str, list[types.PromptArgument]]] = {
     "onboard_cluster": (
         "hpclab-cluster-onboarding",
         "Set up and verify a cluster for HPC Lab.",
-        [types.PromptArgument(name="cluster_id", description="Cluster to set up, e.g. hai", required=False)],
+        [
+            types.PromptArgument(
+                name="cluster_id", description="Cluster to set up, e.g. mycluster", required=False
+            )
+        ],
     ),
     "lab_overview": (
         "hpclab-lab-overview",
         "Honest GPU usage and experiment progress overview for a lab.",
         [
             types.PromptArgument(name="account", description="Slurm account of the lab", required=False),
-            types.PromptArgument(name="cluster_id", description="Cluster, e.g. hai", required=False),
+            types.PromptArgument(name="cluster_id", description="Cluster, e.g. mycluster", required=False),
         ],
     ),
 }

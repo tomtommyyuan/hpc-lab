@@ -277,7 +277,7 @@ def test_the_checker_catches_drift(cli_root: Any) -> None:
     """Guards the checker itself (a checker that accepts everything proves nothing)."""
     assert check_invocation(cli_root, "hpclab prepare spec.yaml --all-findings") is None
     assert check_invocation(cli_root, "hpclab --json runs --experiment x") is None
-    assert check_invocation(cli_root, "hpclab cluster add hai --profile hai --user <you>") is None
+    assert check_invocation(cli_root, "hpclab cluster add mycluster --profile mycluster --user <you>") is None
     assert check_invocation(cli_root, "hpclab grid <workflow id> --watch") is None
     assert check_invocation(cli_root, "hpclab frobnicate") is not None
     assert check_invocation(cli_root, "hpclab cluster frobnicate") is not None

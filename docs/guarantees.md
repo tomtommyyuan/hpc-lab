@@ -140,7 +140,10 @@ fresh, links and `hpclab` commands valid, no personal data). The fast subset
 
 ### What has not been measured yet
 
-There are no published hpclab measurements from a real cluster yet. The Stanford HAI profile
-([sites/hai.md](sites/hai.md)) encodes site facts measured by hand in 2026-08, each with a source
-and an expiry; a controlled real-cluster benchmark (submission counts, reconcile latency under
-real `sacct` lag) is future work.
+hpclab has run end to end on one real Slurm cluster: 37 jobs in 2026-12 on a site set up from
+the `generic-slurm` template, none of them submitted twice. The fixes that trial led to are in
+the changelog. It was a trial, not a benchmark: no measurements from a real cluster are
+published yet, and a controlled real-cluster benchmark (submission counts, reconcile latency
+under real `sacct` lag) is future work. The Stanford HAI profile ([sites/hai.md](sites/hai.md))
+encodes site facts measured by hand in 2026-08, each with a source and an expiry; hpclab has
+not run a job on that cluster.

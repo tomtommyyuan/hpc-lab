@@ -74,6 +74,15 @@ compatibility).
   walltime stop. It is reported as stopped on request, and the suggestion is to resume.
 - **GPU type names.** `titanx` did not match "NVIDIA GeForce GTX TITAN X", so a correct job was
   flagged as environment drift. Names are compared without spaces and punctuation.
+- **Examples written for one site.** The demo's next steps, the MCP parameter docs, the skills
+  and the guides used `hai` as the example cluster id, with that site's SSH alias, paths and
+  partitions. The README told readers to run
+  `hpclab cluster add mycluster --profile generic-slurm`, which hpclab refuses because that
+  profile declares another cluster id. Generic examples now use `mycluster` and placeholders
+  (`<host>`, `<you>`, `<account>`), and a new last step of the quickstart starts a real cluster
+  from a copy of the `generic-slurm` template. The `hai` profile and its guide stay as the worked
+  example for one site, and a test fails when a site's name returns to a generic page. The
+  status note says that hpclab has now run on one real cluster.
 - **Time estimate after a timeout.** The diagnosis projected the needed walltime from the cached
   progress of the running job, which for a short job is its first reading. A one-minute job
   that stopped at 63% was called "about 3% done" and offered 35 minutes. The progress is read

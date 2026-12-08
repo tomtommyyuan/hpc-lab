@@ -52,7 +52,7 @@ them. `reconciled: null` or `unknown` means not known: never report it as reconc
 * `account_limit` — the lab allocation is saturated; a PI conversation, not a code fix.
 * `never_starts` (PartitionTimeLimit, DependencyNeverSatisfied, BadConstraints) — it will never run.
   Cancel it (`run_cancel`) and fix the plan (e.g. time above partition max).
-* A preemptible partition (e.g. `hai-lo`) is only OK for runs declared resumable.
+* A preemptible partition (e.g. `gpu-preempt`) is only OK for runs declared resumable.
 
 ## "It looks stuck"
 

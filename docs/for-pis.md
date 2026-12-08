@@ -12,10 +12,10 @@ own Unix user with their own ledger; there is no shared server to operate.
 ## Where did the GPU-hours go? `usage_report`
 
 ```bash
-hpclab usage --cluster hai --account <slurm-account> --by user,state --since 30d
+hpclab usage --cluster mycluster --account <account> --by user,state --since 30d
 ```
 
-or ask the agent: *"GPU usage of account `<slurm-account>` on hai over the last 30 days, by user
+or ask the agent: *"GPU usage of account `<account>` on mycluster over the last 30 days, by user
 and state."* (MCP tool `usage_report`, [reference](tools.md#usage_report)).
 
 What you get, per group (user, partition, QoS, GPU type, state, diagnosis class):
@@ -61,7 +61,7 @@ decide what to fix (a bad environment, time limits, a flaky node), not whom to b
 
 ```bash
 hpclab digest --since 7d --out digest.md                          # from the local ledger only
-hpclab digest --since 7d --cluster hai --account <slurm-account>   # + the account usage section
+hpclab digest --since 7d --cluster mycluster --account <account>  # + the account usage section
 ```
 
 A Markdown summary built from the ledger (every number is a stored record; nothing is

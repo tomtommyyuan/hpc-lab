@@ -7,7 +7,7 @@ Two kinds of files, with very different trust and privacy rules:
   A user may drop ``<name>.yaml`` into ``$HPCLAB_HOME/profiles/``; a local file *replaces* the
   bundled profile of the same name wholesale (no deep merge, so what you read is what runs).
   Profiles are looked up by file name, and the file name must equal the ``cluster_id`` inside,
-  so ``load_profile("hai")`` can never silently return some other cluster.
+  so ``load_profile("mycluster")`` can never silently return some other cluster.
 * **Overlays** (``UserOverlay``) are private: remote user, Slurm account, QoS, SSH alias. They
   live in ``$HPCLAB_HOME/clusters/<cluster_id>.yaml`` with mode 0600 inside a 0700 directory
   and are never bundled or published.

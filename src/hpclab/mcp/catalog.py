@@ -50,7 +50,7 @@ TOOLS: list[ToolSpec] = [
         ),
         read_only=True,
         params={
-            "cluster_id": "Registered cluster id, e.g. 'sim' or 'hai' (the user registers clusters with `hpclab cluster add`).",
+            "cluster_id": "Registered cluster id, e.g. 'sim' or 'mycluster' (the user registers clusters with `hpclab cluster add`).",
             "checks": "Subset of checks to run. Default: all of auth, identity, scheduler, storage, runtime, queue, capacity, limits, nodes, profile_facts.",
             "candidate_shapes": 'Up to 3 placements to compare expected start times for, e.g. [{"partition": "gpu", "gpu_type": "a100", "gpus": 1, "time": "04:00:00"}].',
         },
@@ -190,7 +190,7 @@ TOOLS: list[ToolSpec] = [
         params={
             "run_id": "Run to inspect (shows its latest attempt in focus).",
             "attempt_id": "Inspect the run of this attempt, focused on this attempt.",
-            "job_ref": 'Reverse lookup by Slurm job, e.g. {"cluster_id": "hai", "job_id": "123456"}; add submit_time when job ids were reused.',
+            "job_ref": 'Reverse lookup by Slurm job, e.g. {"cluster_id": "mycluster", "job_id": "123456"}; add submit_time when job ids were reused.',
             "refresh": "Ask the controller for a fresh bounded observation first (returns cached data with stale=true if it times out).",
             "probe": "'gpu' to sample GPU utilization/memory inside the running job's own allocation (rate-limited to 1 per 10 min per attempt).",
         },
