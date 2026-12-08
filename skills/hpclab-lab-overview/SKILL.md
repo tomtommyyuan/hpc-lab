@@ -7,7 +7,7 @@ description: Give a PI or student an honest overview of GPU usage and experiment
 
 ## Usage: honest, not a leaderboard
 
-`usage_report(cluster_id="hai", scope="account", account=<lab account>, since="30d", group_by=["user", "state"])`
+`usage_report(cluster_id="mycluster", scope="account", account=<lab account>, since="30d", group_by=["user", "state"])`
 (`include=["now"]` adds the current queue).
 
 * Read `visibility` first. On many clusters (`PrivateData=jobs`) a non-coordinator only sees their own
@@ -31,7 +31,7 @@ description: Give a PI or student an honest overview of GPU usage and experiment
   one line naming the jobs and how each was matched ("job 1000 from receipt + sacct after 3s"), by
   hpclab or by a human. Report that line when you summarize a sweep; say "none" only when
   `uncertain_submissions` is 0.
-* `hpclab digest --since 7d [--account <acct>] [--cluster <id>]` (CLI) renders a Markdown weekly summary
+* `hpclab digest --since 7d [--account <account>] [--cluster <id>]` (CLI) renders a Markdown weekly summary
   from the ledger: finished and failed runs with causes, settled GPU-hours, new evidence bundles,
   attempts needing a human decision, long-pending jobs with decoded reasons.
 

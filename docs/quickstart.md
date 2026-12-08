@@ -103,7 +103,8 @@ checkpoints, exact resume, graceful stop on `SIGUSR1`, injectable failures) plus
 `hpclab.yaml`, its **ExperimentSpec**: the research question, a `method: [baseline, mixup]` ×
 `seeds: [1, 2, 3]` matrix, resources, declared outputs, a smoke gate, a 5 GPU-hour budget and the
 comparison contract. See [experiment-spec.md](experiment-spec.md). The `git init` is optional;
-with it, every result records the commit.
+with it, every result records the commit. The second spec in the output is the same experiment
+written for one real site; [step 12](#12-your-own-cluster) comes back to it.
 
 ## 4. Prepare: freeze and validate (nothing is submitted)
 
@@ -154,7 +155,8 @@ What just happened:
 * Six immutable **Runs** (one per cell) plus a smoke run, each with a frozen execution plan.
 * 29 checks. `unchecked` means hpclab could not verify it, never "pass". A `fail` with severity
   `block` makes the plan `invalid` (for example a torch wheel built for a newer CUDA than the
-  cluster's driver; see [sites/hai.md](sites/hai.md#the-prepare-time-driver-check)).
+  cluster's driver; [sites/hai.md](sites/hai.md#the-prepare-time-driver-check) shows that
+  finding on one site).
 * The budget counts GPUs × time limit, never an optimistic runtime.
 
 ## 5. Submit: smoke gate first, then the matrix
@@ -425,11 +427,50 @@ hpclab controller stop                # jobs on a real cluster would keep runnin
 chmod -R u+w "$HPCLAB_HOME" && rm -rf "$HPCLAB_HOME"   # snapshots are read-only on purpose
 ```
 
+## 12. Your own cluster
+
+The same steps work on any Slurm cluster you reach over SSH. What a cluster needs is a **site
+profile**: the public rules of the site (partitions, GPU types, storage roles, polling limits).
+hpclab bundles three (`generic-slurm`, `hai`, `sim`): a template for any Slurm site, a ready-made
+profile for one university cluster, and the simulator you just used. Start from the template:
+
+```bash
+unset HPCLAB_HOME                    # the tutorial home is gone; back to the default, ~/.hpclab
+hpclab cluster profiles              # lists them; the first call also creates ~/.hpclab
+cp profiles/generic-slurm.yaml ~/.hpclab/profiles/mycluster.yaml   # from the checkout
+```
+
+Edit the copy: set `cluster_id: mycluster` (it must equal the file name), then the login host,
+partitions, GPU types and storage paths of your site. The comments at the top of the file list
+the `scontrol`, `sinfo` and `sacctmgr` commands that tell you these. `mycluster` stands for a
+name you choose (letters, digits, `.`, `_`, `-`). Outside the checkout,
+`hpclab --json cluster profiles` prints the path of the template. Nothing personal goes into a
+profile: your user name and Slurm account live in a private overlay
+(`~/.hpclab/clusters/mycluster.yaml`, mode 0600), which the next command writes.
+
+```bash
+hpclab cluster add mycluster --ssh-host <host> --user <you> --account <account>
+hpclab auth mycluster                # password and MFA prompts stay in your terminal
+hpclab cluster inspect mycluster     # auth, identity, scheduler, storage, limits, capacity, nodes
+hpclab onboard mycluster             # the same checks, then one 1-GPU, 10-minute job end to end
+```
+
+`<host>` is the login node or its alias in `~/.ssh/config`. `cluster add` takes the profile
+named like the cluster id, so it needs no `--profile` here, and it prints the remote root it
+will use (`/scratch/<you>/hpclab` with the template's storage paths; `--remote-root` overrides
+it).
+
+To run the example there, copy `tiny-classifier/hpclab.yaml` and set `cluster: mycluster` and a
+`partition` your site has. The program needs no GPU, so set `gpus: 0` and delete `gpu_type`
+(keep one GPU of a type your site has if the partition refuses CPU-only jobs). Then repeat steps
+4 to 8 with that file.
+
+One site is written out in full: [sites/hai.md](sites/hai.md) goes from VPN and MFA to the first
+job with the bundled profile, and `tiny-classifier/hpclab.hai.yaml` is the example's spec for
+that cluster.
+
 ## Next
 
-* A real cluster: [sites/hai.md](sites/hai.md) (Stanford HAI) or start from
-  `hpclab cluster add <id> --profile generic-slurm ...`, then `hpclab onboard <id>` runs a 1-GPU
-  smoke job end to end.
 * Your own project: [experiment-spec.md](experiment-spec.md); copy
   `tiny-classifier/hpclab_io.py` for the metrics and checkpoint formats.
 * For PIs: [for-pis.md](for-pis.md). What is and is not promised: [guarantees.md](guarantees.md).

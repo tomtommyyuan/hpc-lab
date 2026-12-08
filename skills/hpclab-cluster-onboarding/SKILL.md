@@ -17,28 +17,38 @@ hpclab demo                # prepare → smoke → sweep → failure → recover
 
 ## 1. Register the cluster
 
-* A **site profile** (public rules: partitions, storage roles, poll limits, known issues with expiry) is
-  bundled for supported sites (`hpclab cluster profiles`), e.g. `hai`. For other sites start from
-  `generic-slurm` and fill in what the site documents.
+* A **site profile** holds a site's public rules: partitions, storage roles, poll limits, known issues
+  with expiry. `hpclab cluster profiles` lists the bundled ones (`generic-slurm`, `hai`, `sim`): the
+  template for any Slurm site, one university cluster, and the simulator.
 * A **private overlay** holds the user's SSH alias, username, Slurm account, QoS and remote root. It
   never goes into a shared repo.
 
+A site without a profile of its own starts from a copy of the template, filled in with what the site
+documents (the file's header lists the `scontrol`, `sinfo` and `sacctmgr` commands to ask):
+
 ```bash
-hpclab cluster add hai --profile hai --ssh-host haic --user <sunet> --account <slurm-account> \
-  --remote-root /hai/scratch/<sunet>/hpclab
+cp <generic-slurm.yaml> ~/.hpclab/profiles/mycluster.yaml   # its path: hpclab --json cluster profiles
+# in the copy: cluster_id: mycluster (= the file name), login_host, partitions, gpu_types, storage paths
+hpclab cluster add mycluster --ssh-host <host> --user <you> --account <account> \
+  --remote-root /scratch/<you>/hpclab
 ```
+
+`cluster add` takes the profile named like the cluster id and refuses an id the profile does not
+declare, so `--profile generic-slurm` cannot register `mycluster`. For a site that has a bundled
+profile, skip the copy and use that profile's id in place of `mycluster`.
 
 Put outputs, venvs, caches and checkpoints on scratch, never on a small home quota.
 
 ## 2. Authenticate once per session (MFA/Duo sites)
 
-`hpclab auth hai` opens an SSH master connection *in the user's terminal* (they approve Duo);
-the controller reuses it and never prompts on its own. When a tool returns `auth_required`, ask the
-user to run exactly the `remediation` command it contains — don't retry in a loop.
+`hpclab auth mycluster` opens an SSH master connection *in the user's terminal* (password and MFA
+prompts go to them); the controller reuses it and never prompts on its own. When a tool returns
+`auth_required`, ask the user to run exactly the `remediation` command it contains — don't retry in
+a loop.
 
 ## 3. Inspect and fix
 
-`cluster_inspect(cluster_id="hai")` → one line per check with status and findings:
+`cluster_inspect(cluster_id="mycluster")` → one line per check with status and findings:
 
 | check | typical finding | fix |
 |---|---|---|
@@ -49,13 +59,14 @@ user to run exactly the `remediation` command it contains — don't retry in a l
 | capacity | free GPUs per partition/type | informs partition choice |
 | nodes | drained nodes, locally observed bad nodes (with expiry) | nothing to do; recovery uses them |
 
-`cluster_inspect(cluster_id="hai", checks=["capacity"], candidate_shapes=[{"partition": "hai", "gpu_type": "h100", "gpus": 1, "time": "04:00:00"}])`
+`cluster_inspect(cluster_id="mycluster", checks=["capacity"], candidate_shapes=[{"partition": "gpu", "gpu_type": "a100", "gpus": 1, "time": "04:00:00"}])`
 adds low-confidence start estimates for up to three placements.
 
 Environment pitfalls worth checking before the first real job (the prepare step checks these
-statically when `runtime.venv` is set): torch CUDA build vs driver (on HAI the driver is CUDA 12.8 →
-use `cu128` wheels; B200 needs them), editable installs that bypass the code snapshot, HF/uv/torch
-caches on home.
+statically when `runtime.venv` is set): torch CUDA build vs driver (a wheel built for a newer CUDA
+than the node driver supports sees no GPU; the profile fact `driver_cuda` records what the driver
+supports), GPU architecture (a B200 needs `cu128` wheels or newer), editable installs that bypass the
+code snapshot, HF/uv/torch caches on home.
 
 ## 4. Prove it with a smoke job
 

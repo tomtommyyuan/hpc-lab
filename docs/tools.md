@@ -104,7 +104,7 @@ Check a registered cluster before using it. One entry per check with status ok|w
 
 | name | type | required | default | description |
 |---|---|---|---|---|
-| `cluster_id` | string | yes |  | Registered cluster id, e.g. 'sim' or 'hai' (the user registers clusters with `hpclab cluster add`). |
+| `cluster_id` | string | yes |  | Registered cluster id, e.g. 'sim' or 'mycluster' (the user registers clusters with `hpclab cluster add`). |
 | `checks` | array of `"auth"` \| `"identity"` \| `"scheduler"` \| `"storage"` \| `"runtime"` \| `"queue"` \| `"capacity"` \| `"limits"` \| `"nodes"` \| `"profile_facts"` |  |  | Subset of checks to run. Default: all of auth, identity, scheduler, storage, runtime, queue, capacity, limits, nodes, profile_facts. |
 | `candidate_shapes` | array of `CandidateShape` |  |  | Up to 3 placements to compare expected start times for, e.g. [{"partition": "gpu", "gpu_type": "a100", "gpus": 1, "time": "04:00:00"}]. |
 
@@ -282,7 +282,7 @@ Everything known about one run: spec (argv, resources) and code/commit refs; eve
 |---|---|---|---|---|
 | `run_id` | string |  |  | Run to inspect (shows its latest attempt in focus). |
 | `attempt_id` | string |  |  | Inspect the run of this attempt, focused on this attempt. |
-| `job_ref` | `JobRef` |  |  | Reverse lookup by Slurm job, e.g. {"cluster_id": "hai", "job_id": "123456"}; add submit_time when job ids were reused. |
+| `job_ref` | `JobRef` |  |  | Reverse lookup by Slurm job, e.g. {"cluster_id": "mycluster", "job_id": "123456"}; add submit_time when job ids were reused. |
 | `refresh` | boolean |  | `false` | Ask the controller for a fresh bounded observation first (returns cached data with stale=true if it times out). |
 | `probe` | `"gpu"` |  |  | 'gpu' to sample GPU utilization/memory inside the running job's own allocation (rate-limited to 1 per 10 min per attempt). |
 

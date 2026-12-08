@@ -96,7 +96,7 @@ run as the earlier totals. Two numbers need context:
   stops and asks (operation `blocked`, remediation `hpclab attempt resolve <id> --bind-job ... |
   --abandon`). A duplicate is flagged at the first reconcile pass (seconds); an attempt with no
   job found is flagged when the reconcile window closes (20 s here; 120 s in the bundled sim
-  profile, 900 s for HAI), plus one retry interval.
+  profile, 900 s by default), plus one retry interval.
 * **`auth_required_window` takes ~2 minutes** after authentication works again: a step blocked on
   authentication is retried every `auth_retry_s` = 120 s, and nothing wakes it early when the user
   re-authenticates. Correct (nothing is lost or duplicated), but slow; waking blocked work when

@@ -68,7 +68,8 @@ FAST_SIM: dict[str, Any] = {
     "fate_delay_s": 0.3,
 }
 #: The only site-policy change vs the bundled sim profile: the reconcile window bounds how long an
-#: uncertain submission is searched before it is handed to a human (sim default 120 s, HAI 900 s).
+#: uncertain submission is searched before it is handed to a human (120 s in the sim profile,
+#: 900 s by default).
 POLICY: dict[str, Any] = {"reconcile_window_s": 20}
 STALE_OPS = ("unresolved", "duplicate_detected")
 

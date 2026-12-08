@@ -88,7 +88,7 @@ job id, only when it is not already set) and `runtime.env`.
 
 | Field | Default | |
 |---|---|---|
-| `venv` | none | Cluster path of a virtualenv (may use `{scratch}`, `{user}`, `{home}`). Activated by the wrapper and inspected at prepare time: torch CUDA build vs the driver, GPU architecture, editable installs that would bypass the snapshot (see [sites/hai.md](sites/hai.md#the-prepare-time-driver-check)). |
+| `venv` | none | Cluster path of a virtualenv (may use `{scratch}`, `{user}`, `{home}`). Activated by the wrapper and inspected at prepare time: torch CUDA build vs the driver, GPU architecture, editable installs that would bypass the snapshot ([sites/hai.md](sites/hai.md#the-prepare-time-driver-check) shows the check on one site). |
 | `setup` | `[]` | Bash lines run before the program, in the code directory (`module load cuda/12.8`, ...). Each is executed verbatim: trusted text from your own spec. |
 | `env` | `{}` | Extra environment variables. Keys must be valid names; `HPCLAB_*` is reserved except the wrapper knobs `HPCLAB_PROBE_TIMEOUT_S`, `HPCLAB_TELEMETRY_INTERVAL_S`, `HPCLAB_OUTPUT_HASH_BUDGET_S`, `HPCLAB_HELPER_PYTHON`. Values may use `{scratch}`, `{user}`, `{home}`, `{remote_root}`; `$USER`, `$HOME` and `~/` are expanded on the node. Keep caches (`HF_HOME`, `UV_CACHE_DIR`, `TORCH_HOME`, `XDG_CACHE_HOME`, `TRITON_CACHE_DIR`) on scratch. |
 | `lockfiles` | `[]` | Relative paths inside the snapshot (e.g. `uv.lock`) whose digests make the environment *fingerprinted* rather than *unpinned*. |

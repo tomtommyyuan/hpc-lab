@@ -27,8 +27,8 @@ It targets the failure modes that eat research weeks on shared university cluste
 | PIs can't see where the lab's GPU-hours went | `usage_report` by user / partition / state with waste by cause, honest about Slurm's `PrivateData` visibility. |
 
 > **Status: 0.1.0 alpha.** Tested with a process-level Slurm simulator, recorded real Slurm output
-> and 4,049 tests. Stanford HAI is the first real site profile; no measurements from a real
-> cluster are published yet. Read [what is and is not guaranteed](docs/guarantees.md).
+> and 4,049 tests. It has run end to end on one real Slurm cluster (37 jobs); no benchmark from
+> a real cluster is published yet. Read [what is and is not guaranteed](docs/guarantees.md).
 
 ## Quick start (no cluster needed)
 
@@ -57,21 +57,25 @@ injected on purpose.
 
 ```bash
 hpclab cluster profiles                     # bundled site profiles: generic-slurm, hai, sim
-hpclab cluster add mycluster --profile generic-slurm --ssh-host login.example.edu --user <you> --account <slurm-account>
+cp profiles/generic-slurm.yaml ~/.hpclab/profiles/mycluster.yaml   # then edit it, see below
+hpclab cluster add mycluster --ssh-host <host> --user <you> --account <account>
 hpclab auth mycluster                       # opens an SSH master in *your* terminal (MFA stays with you)
 hpclab cluster inspect mycluster            # auth, scheduler, storage, limits, capacity, nodes, site facts
 hpclab onboard mycluster                    # the same checks, then one 1-GPU, 10-minute job end to end
 ```
 
 HPC Lab works with any Slurm cluster you can reach over SSH; a site profile only adds local rules
-(partitions, storage roles, polling limits). `generic-slurm` is the template, `hai` is a ready-made
-profile for Stanford HAI, `sim` is the local simulator.
+(partitions, storage roles, polling limits). `generic-slurm` is the template: in your copy, set
+`cluster_id: mycluster` (any name, equal to the file name) and your site's login host, partitions
+and storage paths. `cluster add` takes the profile named like the cluster id. `hai` is a
+ready-made profile for one site, Stanford HAI, and `sim` is the local simulator.
 
 The public **site profile** holds site rules: partitions, storage roles, polling limits, and known
 issues and facts with an expiry date. Your private **overlay** (`~/.hpclab/clusters/<id>.yaml`,
 mode 0600) holds your username, account and paths. On the login node hpclab only runs bounded
 metadata commands (`squeue`, `sacct`, `sinfo`, `stat`, small reads); training, checkpoint loading
-and big hashes run as Slurm jobs. Stanford HAI setup: [docs/sites/hai.md](docs/sites/hai.md).
+and big hashes run as Slurm jobs. One site written out in full, Stanford HAI:
+[docs/sites/hai.md](docs/sites/hai.md).
 
 ## How it works
 
@@ -154,8 +158,8 @@ Everything, with the evidence: [docs/guarantees.md](docs/guarantees.md).
 
 | | |
 |---|---|
-| [Quickstart](docs/quickstart.md) | Five minutes on the simulator, then Claude Code |
-| [Stanford HAI](docs/sites/hai.md) | VPN, Duo, overlay, scratch, CUDA 12.8 wheels, partitions and preemption, known issues |
+| [Quickstart](docs/quickstart.md) | Five minutes on the simulator, then Claude Code and your own cluster |
+| [Site guide: Stanford HAI](docs/sites/hai.md) | VPN, Duo, overlay, scratch, CUDA 12.8 wheels, partitions and preemption, known issues |
 | [For PIs](docs/for-pis.md) | Usage reports, the weekly digest, grids, verifying a paper's numbers, what hpclab will not do |
 | [ExperimentSpec](docs/experiment-spec.md) | Every field of `hpclab.yaml` |
 | [Architecture](docs/architecture.md) | Controller, ledger, outbox, state machine, reconciliation, provenance, trust boundaries |

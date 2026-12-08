@@ -45,18 +45,18 @@ Write these down with the user (ask only for what you cannot infer from the repo
 ```yaml
 name: resnet18-mixup-ablation
 question: Does mixup improve val accuracy of ResNet-18 on CIFAR-10?
-cluster: hai                      # a registered cluster id (hpclab cluster list)
+cluster: mycluster                # a registered cluster id (hpclab cluster list)
 code: {project_root: ".", include_untracked: []}
 entrypoint:
   argv: [python, train.py, --method, "{method}", --seed, "{seed}", --out, "{output_dir}",
          --ckpt-dir, "{checkpoint_dir}", --resume, "{resume_from}"]
 runtime:
-  venv: /hai/scratch/<user>/envs/resnet     # lets prepare check torch CUDA build vs driver
+  venv: "{scratch}/envs/resnet"             # lets prepare check torch CUDA build vs driver
   lockfiles: [uv.lock]
-  env: {HF_HOME: /hai/scratch/<user>/hf}
+  env: {HF_HOME: "{scratch}/hf"}
 matrix: {method: [baseline, mixup]}
 seeds: [1, 2, 3]
-resources: {partition: hai, gpus: 1, gpu_type: h100, cpus: 8, mem: 64G, time: "06:00:00"}
+resources: {partition: gpu, gpus: 1, gpu_type: a100, cpus: 8, mem: 64G, time: "06:00:00"}
 outputs:
   - {name: metrics, path: "{output_dir}/metrics.jsonl", role: metrics}
   - {name: checkpoints, path: "{checkpoint_dir}", role: checkpoint, kind: dir, required: false}
@@ -69,6 +69,10 @@ comparison:
   baseline: {method: baseline}
   metrics: [{name: acc, higher_is_better: true}, {name: loss, higher_is_better: false}]
 ```
+
+`{scratch}` expands to the scratch path in the cluster's profile, so the spec carries no site path.
+`partition` and `gpu_type` are names from that profile; prepare refuses others and says which ones it
+knows.
 
 `examples/tiny-classifier/hpclab.yaml` is a complete, runnable example (cluster `sim`); outside a source
 checkout, `hpclab examples copy tiny-classifier <dir>` copies the whole project (script, helper, specs).

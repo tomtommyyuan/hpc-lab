@@ -72,7 +72,7 @@ neither MCP, SSH nor SQLite. Concrete adapters are injected through `ServiceCont
 
 | Task | Interval | Owner |
 |---|---|---|
-| `observe.poll_all` | 5 s tick (the real squeue/sacct rate is capped per cluster by the profile: `poll_min_interval_s`, `sacct_min_interval_s`; HAI: 30 s / 60 s) | `services/observe.py` |
+| `observe.poll_all` | 5 s tick (the real squeue/sacct rate is capped per cluster by the profile: `poll_min_interval_s`, `sacct_min_interval_s`; 30 s / 60 s by default) | `services/observe.py` |
 | `submit.reconcile_sweep` | 60 s | `services/submission.py` |
 | `workflow.sweep` | 60 s | `services/workflows.py` |
 | `artifacts.sweep` | 300 s | `services/artifacts.py` |
@@ -273,8 +273,8 @@ Details that matter:
   unable to accept job", empty or garbled output and every transport error after the in-flight
   commit are *uncertain*.
 * If reconcile finds nothing before the window closes (`policy.reconcile_window_s +
-  policy.accounting_lag_s`: 900 + 120 s on HAI, 120 + 5 s on the simulator) the submit operation
-  is `blocked` and the claim and budget stay held. A human decides with
+  policy.accounting_lag_s`: 900 + 120 s by default, 120 + 5 s on the simulator) the submit
+  operation is `blocked` and the claim and budget stay held. A human decides with
   `hpclab resolve <attempt> --bind-job <id>` (requires a live identity match) or `--abandon`
   (the reservation stays as *unknown*, never released to zero).
 * A reconciled attempt looks like any other afterwards, so the history is reported separately.
@@ -366,7 +366,7 @@ local copies of the raw records (the job's `sacct` accounting record, `job.sbatc
 status/env/outputs JSON, log head and tail, small metrics files) with digests, so the chain
 survives a scratch purge.
 
-Remote layout under `remote_root` (e.g. `/hai/scratch/<user>/hpclab`):
+Remote layout under `remote_root` (e.g. `/scratch/<you>/hpclab`):
 
 ```text
 snapshots/<hex>/            read-only code snapshot (+ .hpclab-complete, .hpclab-manifest.json)

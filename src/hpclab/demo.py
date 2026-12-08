@@ -657,11 +657,12 @@ def _next_steps(tour: _Tour, keep: bool, exp_id: str, *, relocated_from: Path | 
         ("", "hpclab submit <plan id>  ·  hpclab grid <workflow id> --watch  ·  hpclab inspect <run id>"),
         (
             "Your cluster",
-            "hpclab cluster profiles  ·  hpclab cluster add hai --profile hai --ssh-host <host> --user <you> --account <acct>",
+            "hpclab cluster profiles   (site not listed? copy the generic-slurm profile to ~/.hpclab/profiles/mycluster.yaml, set cluster_id: mycluster)",
         ),
+        ("", "hpclab cluster add mycluster --ssh-host <host> --user <you> --account <account>"),
         (
             "",
-            "hpclab auth hai  (MFA in your own terminal)  ·  hpclab cluster inspect hai  ·  hpclab onboard hai",
+            "hpclab auth mycluster  (MFA in your own terminal)  ·  hpclab cluster inspect mycluster  ·  hpclab onboard mycluster",
         ),
         (
             "Your agent",
