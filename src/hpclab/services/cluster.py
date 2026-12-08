@@ -12,8 +12,13 @@ Every check returns ``{name, status, summary, findings, data, source, observed_a
 * a hidden limit is reported as unavailable (``data`` holds None), not as "no limit";
 * when SSH authentication is missing, every remote check is skipped with the auth
   remediation (``hpclab auth <cluster>``) instead of hanging on a prompt (BatchMode);
-* the whole call is bounded by ``settings.request_deadline_s``: checks that would start after
-  the budget are ``skipped`` with a note (re-run them with ``checks=[...]``).
+* the call is bounded twice. One command gets at most 85 % of ``settings.request_deadline_s``
+  (17 s), like any synchronous remote call. The whole inspect runs about a dozen of them and
+  gets ``INSPECT_BUDGET_CALLS`` times that (42.5 s), which stays below the 54 s an MCP client
+  waits. A login node that answers slowly therefore still gets every check. A command that
+  uses up its whole limit means something is not answering: the checks after it are
+  ``skipped`` at once (``unresponsive``), so a hung slurmctld costs one command's limit. Checks
+  the budget did not reach are ``skipped`` with a note (re-run them with ``checks=[...]``).
 """
 
 from __future__ import annotations
@@ -66,6 +71,10 @@ ALL_CHECKS: tuple[CheckName, ...] = (
     "profile_facts",
 )
 LOCAL_CHECKS = frozenset({"profile_facts"})
+# Time limits of one inspect (see the module docstring). One command: this share of
+# settings.request_deadline_s. The whole inspect: this many times one command's limit.
+CALL_LIMIT_SHARE = 0.85
+INSPECT_BUDGET_CALLS = 2.5
 MAX_CANDIDATES = 3
 TEST_ONLY_TTL_S = 300.0
 CACHE_PREFIX = "test_only:v1:"
@@ -196,34 +205,89 @@ class ClusterInspectData(BaseModel):
 # ---------------------------------------------------------------------------
 
 
+@dataclass
+class _Budget:
+    """The time one inspect may take, shared by every command it runs."""
+
+    clock: Any
+    deadline: float  # on clock.monotonic()
+    call_limit_s: float
+    hung: str | None = None  # set when a command used up its whole limit: what did not answer
+    cut: int = 0  # commands the end of the budget refused or stopped
+
+    def remaining(self) -> float:
+        return float(self.deadline - self.clock.monotonic())
+
+
+def _not_run(reason: Literal["deadline", "unresponsive"], message: str) -> TransportTimeout:
+    return TransportTimeout(f"not run: {message}", maybe_executed=False, details={"reason": reason})
+
+
+def _command_name(argv: list[str]) -> str:
+    """A command line as a person would name it: the program and its first two plain words
+    (``scontrol show partition``), without options, values, paths or an ``env VAR=...`` prefix.
+    ``sbatch --test-only`` keeps its option: without it the name reads like a submission."""
+    words = [str(a) for a in argv]
+    if words[:1] == ["env"]:
+        words = words[1:]
+        while words and "=" in words[0]:
+            words = words[1:]
+    if "--test-only" in words:
+        return f"{words[0]} --test-only"
+    plain = [w for w in words[1:] if not w.startswith("-") and "=" not in w and "/" not in w]
+    return " ".join([*words[:1], *plain[:2]]) or "a command"
+
+
 class _BudgetedTransport:
     """Transport proxy for one inspect: no command may outlive the call's time budget.
 
-    Every ``run``/``run_script`` timeout is capped to what is left of the budget, and a command
-    that would start after it is refused at once (``TransportTimeout``, nothing executed). The
-    scheduler adapter's own per-command timeouts (20-60 s each) would otherwise let a hung
-    slurmctld - exactly when people run the doctor - stretch the call past the RPC deadline.
+    Every ``run``/``run_script`` timeout is capped to one command's limit and to what is left of
+    the budget, and a command that would start after the budget is refused at once
+    (``TransportTimeout``, nothing executed). The scheduler adapter's own per-command timeouts
+    (20-60 s each) would otherwise let a hung slurmctld - exactly when people run the doctor -
+    stretch the call past the RPC deadline.
+
+    A command that got its whole limit and still timed out is taken as "not answering": every
+    later command is refused the same way, so a hang costs one limit and not the whole budget. A
+    command with a shorter timeout of its own (an optional probe) does not count, and neither
+    does one the end of the budget cut short: that one is reported as not finished.
     """
 
-    def __init__(self, inner: Any, remaining: Callable[[], float]) -> None:
+    def __init__(self, inner: Any, budget: _Budget) -> None:
         self._inner = inner
-        self._remaining = remaining
+        self._budget = budget
 
-    def _timeout(self, timeout: float) -> float:
-        left = self._remaining()
+    def _guarded(self, what: str, timeout: float, call: Callable[[float], Any]) -> Any:
+        b = self._budget
+        if b.hung is not None:
+            raise _not_run("unresponsive", b.hung)
+        left = b.remaining()
         if left <= 0:
-            raise TransportTimeout(
-                "not run: the request time budget was used up",
-                maybe_executed=False,
-                details={"reason": "deadline"},
-            )
-        return min(float(timeout), max(1.0, left))
+            b.cut += 1
+            raise _not_run("deadline", "the request time budget was used up")
+        allowed = min(float(timeout), b.call_limit_s, max(1.0, left))
+        try:
+            return call(allowed)
+        except TransportTimeout as exc:
+            if b.remaining() <= 0:
+                b.cut += 1
+                raise TransportTimeout(
+                    f"not finished: the request time budget ended while `{what}` was running",
+                    details={"reason": "deadline"},
+                ) from exc
+            if allowed >= b.call_limit_s:
+                b.hung = f"`{what}` got no answer within {allowed:.0f}s"
+            raise
 
     def run(self, argv: list[str], *, timeout: float = 30.0, stdin: bytes | None = None) -> Any:
-        return self._inner.run(argv, timeout=self._timeout(timeout), stdin=stdin)
+        return self._guarded(
+            _command_name(argv), timeout, lambda t: self._inner.run(argv, timeout=t, stdin=stdin)
+        )
 
     def run_script(self, script: str, *, timeout: float = 30.0, args: list[str] | None = None) -> Any:
-        return self._inner.run_script(script, timeout=self._timeout(timeout), args=args)
+        return self._guarded(
+            "a shell snippet", timeout, lambda t: self._inner.run_script(script, timeout=t, args=args)
+        )
 
     def __getattr__(self, name: str) -> Any:
         inner = self.__dict__.get("_inner")
@@ -257,8 +321,10 @@ class _Inspector:
         self._partitions: list[Any] | None = None
         self._details: dict[str, Any] | None = None
         self._caps: Any = None
-        budget = max(1.0, float(ctx.settings.request_deadline_s) * 0.85)
-        self._deadline = ctx.clock.monotonic() + budget
+        call_limit = max(1.0, float(ctx.settings.request_deadline_s) * CALL_LIMIT_SHARE)
+        self._budget = _Budget(
+            ctx.clock, ctx.clock.monotonic() + call_limit * INSPECT_BUDGET_CALLS, call_limit
+        )
 
     # -- plumbing ---------------------------------------------------------------
     def now(self) -> str:
@@ -269,11 +335,11 @@ class _Inspector:
         return f"{base} ({extra})" if extra else base
 
     def remaining(self) -> float:
-        return self._deadline - self.ctx.clock.monotonic()
+        return self._budget.remaining()
 
     def transport(self) -> Any:
         if self._transport is None:
-            self._transport = _BudgetedTransport(self.ctx.clusters.transport(self.cid), self.remaining)
+            self._transport = _BudgetedTransport(self.ctx.clusters.transport(self.cid), self._budget)
         return self._transport
 
     def sched(self) -> Any:
@@ -282,7 +348,7 @@ class _Inspector:
         if self._sched is None:
             sched = copy.copy(self.ctx.clusters.scheduler(self.cid))
             if hasattr(sched, "transport"):
-                sched.transport = _BudgetedTransport(sched.transport, self.remaining)
+                sched.transport = _BudgetedTransport(sched.transport, self._budget)
             self._sched = sched
         return self._sched
 
@@ -373,28 +439,47 @@ class _Inspector:
     def over_budget(self) -> bool:
         return self.remaining() <= 0
 
+    def not_answering(self) -> str | None:
+        """What got no answer, when a command of this inspect used up its whole time limit."""
+        return self._budget.hung
+
+    def _skipped(self, name: CheckName, summary: str, finding: Finding) -> tuple[CheckResult, bool]:
+        return CheckResult(
+            name=name, status="skipped", summary=summary, findings=[finding], source="-"
+        ), False
+
+    def _out_of_time(self, name: CheckName, summary: str) -> tuple[CheckResult, bool]:
+        return self._skipped(
+            name,
+            summary,
+            Finding(
+                code="deadline",
+                severity="info",
+                message="skipped to stay within the request deadline",
+                remediation=f"re-run with checks=['{name}']",
+            ),
+        )
+
     # -- runner -------------------------------------------------------------------
     def run(self, name: CheckName, fn: Callable[[], CheckResult]) -> tuple[CheckResult, bool]:
-        """(result, ran). ``ran`` is False when the check was skipped (auth, deadline)."""
+        """(result, ran). ``ran`` is False when the check was skipped (auth, deadline, a cluster
+        that stopped answering)."""
         if name not in LOCAL_CHECKS and name != "auth":
-            if self.over_budget():
-                return (
-                    CheckResult(
-                        name=name,
-                        status="skipped",
-                        summary="not run: the request time budget was used up",
-                        findings=[
-                            Finding(
-                                code="deadline",
-                                severity="info",
-                                message="skipped to stay within the request deadline",
-                                remediation=f"re-run with checks=['{name}']",
-                            )
-                        ],
-                        source="-",
+            hung = self.not_answering()
+            if hung is not None:
+                return self._skipped(
+                    name,
+                    "not run: the cluster stopped answering",
+                    Finding(
+                        code="unresponsive",
+                        severity="warn",
+                        message=f"skipped: {hung}, so the checks after it were not tried",
+                        remediation="retry later; if it persists, run that command on the login node to see "
+                        "what hangs",
                     ),
-                    False,
                 )
+            if self.over_budget():
+                return self._out_of_time(name, "not run: the request time budget was used up")
             conn = self.connect()
             if not conn.ok:
                 return (
@@ -414,6 +499,15 @@ class _Inspector:
                     ),
                     False,
                 )
+        cut = self._budget.cut
+        result, ran = self._attempt(name, fn)
+        if self._budget.cut != cut:
+            # The budget ended inside this check. What it returned says "unavailable" about
+            # sources that were never asked, so it is not reported.
+            return self._out_of_time(name, "not finished: the request time budget ended during this check")
+        return result, ran
+
+    def _attempt(self, name: CheckName, fn: Callable[[], CheckResult]) -> tuple[CheckResult, bool]:
         try:
             return fn(), True
         except HpcLabError as exc:
@@ -1391,6 +1485,9 @@ class _Inspector:
         if row is not None and (row["expires_at"] or "") > (iso(now) or ""):
             cached_payload = jload(row["payload_json"], {}) or {}
             return _apply_estimate(base, cached_payload, cached=True, observed_at=row["created_at"])
+        hung = self.not_answering()
+        if hung is not None:
+            return base.model_copy(update={"status": "unavailable", "note": f"skipped: {hung}"[:300]})
         if self.over_budget():
             return base.model_copy(
                 update={"status": "unavailable", "note": "skipped: request time budget used up"}
@@ -1638,6 +1735,13 @@ def cluster_inspect(
         for f in c.findings:
             if f.remediation and f.severity in ("block", "warn") and f.remediation not in remediation:
                 remediation.append(f.remediation)
+    late = [
+        c.name
+        for c in checks_out
+        if c.status == "skipped" and c.findings and c.findings[0].code == "deadline"
+    ]
+    if late:
+        remediation.append(f"re-run with checks={late!r}")
     return ClusterInspectData(
         cluster_id=cluster_id,
         status=overall,

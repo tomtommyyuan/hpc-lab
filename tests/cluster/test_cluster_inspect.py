@@ -7,10 +7,12 @@ tests run the real SlurmScheduler against the simulator.
 from __future__ import annotations
 
 import time
+from collections.abc import Iterator
+from dataclasses import dataclass, field
 from typing import Any
 
 import pytest
-from cluster_fakes import Env, job
+from cluster_fakes import OVERLAY, Env, FakeLogin, FakeSched, job, profile
 
 from hpclab.adapters.base import (
     AuthRequiredError,
@@ -23,8 +25,9 @@ from hpclab.adapters.base import (
 from hpclab.adapters.slurm import SlurmScheduler
 from hpclab.domain.clock import FakeClock, iso
 from hpclab.domain.errors import ErrorCode, InvalidArgument
-from hpclab.profiles.schema import SiteObservation
+from hpclab.profiles.schema import SiteObservation, UserOverlay
 from hpclab.services.cluster import ALL_CHECKS, CandidateShape, ClusterInspectData, cluster_inspect
+from hpclab.services.context import ServiceContext, Settings
 from hpclab.testing import factories as f
 from hpclab.testing.simctx import sim_context
 
@@ -514,6 +517,156 @@ def test_hung_controller_cannot_stretch_the_call_past_the_deadline(paths) -> Non
         assert cand.status == "unavailable" and cand.est_start is None
     finally:
         ctx.db.close()
+
+
+# ---------------------------------------------------------------------------
+# time budget: a slow login node is not a hung one
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class _TimedLogin(FakeLogin):
+    """A login node where every command takes ``seconds`` on the fake clock. A command whose
+    first word is in ``hang`` never answers, and one that needs longer than the timeout it was
+    given is stopped there: both use up that timeout."""
+
+    clock: FakeClock | None = None
+    seconds: float = 0.0
+    hang: frozenset[str] = frozenset()
+    given: list[tuple[str, float]] = field(default_factory=list)  # (command, the timeout it got)
+
+    def _spend(self, name: str, timeout: float) -> None:
+        assert self.clock is not None
+        self.given.append((name, timeout))
+        if name in self.hang or self.seconds > timeout:
+            self.clock.advance(timeout)
+            raise TransportTimeout(f"{name} timed out after {timeout:.0f}s")
+        self.clock.advance(self.seconds)
+
+    def run(self, argv: list[str], *, timeout: float = 30.0, stdin: bytes | None = None) -> CommandResult:
+        self._spend(argv[0], timeout)
+        return super().run(argv, timeout=timeout, stdin=stdin)
+
+    def run_script(
+        self, script: str, *, timeout: float = 30.0, args: list[str] | None = None
+    ) -> CommandResult:
+        self._spend("<script>", timeout)
+        return super().run_script(script, timeout=timeout, args=args)
+
+
+@dataclass
+class _TimedSched(FakeSched):
+    """A scheduler whose every query is one command on the login node, as with real Slurm."""
+
+    transport: Any = None
+
+    def _hit(self, name: str) -> None:
+        self.transport.run([name], timeout=30.0)
+        super()._hit(name)
+
+
+@pytest.fixture
+def timed(paths) -> Iterator[tuple[ServiceContext, _TimedLogin, FakeClock]]:  # type: ignore[no-untyped-def]
+    clock = FakeClock()
+    login = _TimedLogin(clock=clock)
+    sched = _TimedSched(transport=login)
+    ctx = ServiceContext.create(
+        paths,
+        clock=clock,
+        transport_factory=lambda cluster, p: login,
+        scheduler_factory=lambda transport, cluster, clk: sched,  # type: ignore[arg-type,return-value]
+        settings=Settings(request_deadline_s=20.0),
+    )
+    ctx.clusters.register(profile(), UserOverlay(cluster_id="fake", **OVERLAY))
+    yield ctx, login, clock
+    ctx.db.close()
+
+
+def test_a_slow_login_node_still_gets_every_check(
+    timed: tuple[ServiceContext, _TimedLogin, FakeClock],
+) -> None:
+    """Seen on a real cluster: every command answered, each in a few seconds, and the inspect
+    needed about 20 s. With one budget of 17 s for everything the last checks were cut off."""
+    ctx, login, clock = timed
+    login.seconds = 2.5
+    start = clock.monotonic()
+    data = cluster_inspect(ctx, cluster_id="fake")
+    elapsed = clock.monotonic() - start
+    assert elapsed > 20.0, elapsed  # more than one remote call may take: the old budget
+    assert elapsed < 54.0, elapsed  # what an MCP client waits for an answer
+    assert {c.name: c.status for c in data.checks if c.status not in ("ok", "warn")} == {}
+    assert data.coverage.missing == [] and data.coverage.complete
+    assert all(timeout <= 17.0 for _, timeout in login.given), login.given  # one call: 85 % of 20 s
+
+
+def test_a_hung_command_ends_the_inspect_after_one_call(
+    timed: tuple[ServiceContext, _TimedLogin, FakeClock],
+) -> None:
+    ctx, login, clock = timed
+    login.seconds = 0.5
+    login.hang = frozenset({"partitions"})  # the capacity check's first query
+    start = clock.monotonic()
+    data = cluster_inspect(ctx, cluster_id="fake")
+    elapsed = clock.monotonic() - start
+    checks = by_name(data)
+    assert ("partitions", 17.0) in login.given
+    assert elapsed <= 17.0 + 0.5 * len(login.given), (elapsed, login.given)  # nothing ran after the hang
+    assert [name for name, _ in login.given][-1] == "partitions"
+    assert checks["queue"].status in ("ok", "warn")  # what answered before the hang is reported
+    assert checks["capacity"].status in ("unavailable", "skipped")
+    for name in ("limits", "nodes"):
+        assert checks[name].status == "skipped" and codes(checks[name]) == {"unresponsive"}, checks[name]
+        assert "partitions" in checks[name].findings[0].message
+    assert checks["profile_facts"].status != "skipped"  # needs no cluster
+    assert not data.coverage.complete and {"limits", "nodes"} <= set(data.coverage.missing)
+    assert data.status != "ok"
+
+
+def test_the_command_that_got_no_answer_is_named_without_its_options() -> None:
+    from hpclab.services.cluster import _command_name
+
+    env = ["env", "SLURM_TIME_FORMAT=%s"]
+    assert _command_name([*env, "scontrol", "--oneliner", "show", "partition"]) == "scontrol show partition"
+    assert _command_name(["sacctmgr", "--noheader", "show", "qos", "where", "name=a"]) == "sacctmgr show qos"
+    assert _command_name([*env, "squeue", "--noheader", "--user=alice", "--Format=JobID"]) == "squeue"
+    assert _command_name(["quota", "-s"]) == "quota"
+    test_only = [*env, "sbatch", "--parsable", "--test-only", "/scratch/alice/hpclab/job.sh"]
+    assert _command_name(test_only) == "sbatch --test-only"  # not "sbatch": nothing is submitted
+    assert _command_name([]) == "a command"
+
+
+def test_a_short_optional_probe_that_times_out_does_not_end_the_inspect(
+    timed: tuple[ServiceContext, _TimedLogin, FakeClock],
+) -> None:
+    ctx, login, _ = timed
+    login.hang = frozenset({"quota"})  # asked with a 10 s timeout of its own, below the call limit
+    data = cluster_inspect(ctx, cluster_id="fake")
+    assert ("quota", 10.0) in login.given
+    assert not any("unresponsive" in codes(c) for c in data.checks)
+    assert by_name(data)["nodes"].status in ("ok", "warn")
+
+
+def test_a_check_the_budget_ends_in_is_skipped_with_how_to_rerun_it(
+    timed: tuple[ServiceContext, _TimedLogin, FakeClock],
+) -> None:
+    ctx, login, clock = timed
+    login.seconds = 5.0  # every command answers, but all of them together need more than the budget
+    start = clock.monotonic()
+    data = cluster_inspect(ctx, cluster_id="fake")
+    assert clock.monotonic() - start <= 42.5 + 5.0
+    late = [c for c in data.checks if c.name not in ("profile_facts",) and c.status == "skipped"]
+    assert late, {c.name: c.status for c in data.checks}
+    for c in late:
+        assert codes(c) == {"deadline"}, (c.name, c.findings)
+        assert c.findings[0].remediation == f"re-run with checks=['{c.name}']"
+    # no check claims the cluster did not answer: it answered every time
+    assert not any(c.status == "unavailable" for c in data.checks), {c.name: c.summary for c in data.checks}
+    assert not any("unresponsive" in codes(c) for c in data.checks)
+    assert not data.coverage.complete and {c.name for c in late} <= set(data.coverage.missing)
+    assert data.remediation == [f"re-run with checks={[c.name for c in late]!r}"]  # one line for all of them
+    # the skipped checks pass when they are run again on their own
+    again = cluster_inspect(ctx, cluster_id="fake", checks=[c.name for c in late])
+    assert all(c.status in ("ok", "warn") for c in again.checks), {c.name: c.status for c in again.checks}
 
 
 @pytest.mark.sim

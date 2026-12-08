@@ -45,6 +45,11 @@ compatibility).
 - **`sbatch --test-only` refusals on Slurm 25.11.** A refusal worded `allocation failure:
   <reason>` was filed as "could not be evaluated", and the real submission failed later. It is
   read as a rejection, with the site plugin's hint next to Slurm's reason.
+- **`cluster inspect` on a slow login node.** One budget of 17 s covered the whole inspect, so
+  where every command needs a few seconds the last checks were cut off and reported as
+  unavailable. A command still gets at most 17 s; the inspect as a whole gets 42.5 s. The first
+  command that gets no answer ends it, so a hung scheduler still costs 17 s. A check the budget
+  did not reach is reported as skipped, with the line that runs it again.
 - **Onboarding refusals.** A refused smoke job was reported as "ended UNKNOWN". `onboard` prints
   sbatch's reason and, for account, QoS, partition and GRES refusals, the command that fixes it.
   A pending job without a reason code no longer shows `None:`.
