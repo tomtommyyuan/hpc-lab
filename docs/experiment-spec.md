@@ -263,6 +263,45 @@ What it unlocks:
 A resumable program without `stop_behavior` gets a warning: a timeout loses the work since the
 last periodic checkpoint.
 
+## Experiment trackers
+
+hpclab does not replace W&B or MLflow and never talks to them. To get from a number in an
+evidence bundle to its tracker run and back, give the tracker hpclab's ids: every bundle lists
+the attempt id of each value in its provenance table.
+
+**W&B.** Make the attempt id the W&B run id. `wandb.init()` reads these variables, so the
+program does not change:
+
+```yaml
+runtime:
+  env: {WANDB_PROJECT: my-project}
+  setup:
+    - export WANDB_RUN_ID="$HPCLAB_ATTEMPT_ID" WANDB_RESUME=allow WANDB_RUN_GROUP="$HPCLAB_RUN_ID"
+```
+
+A Slurm requeue keeps the attempt id and continues the same W&B run. A retry is a new attempt:
+a new W&B run in the same group. On compute nodes without internet add `WANDB_MODE: offline`
+and run `wandb sync` on the login node. Log in once on the cluster (`wandb login`); do not put
+the API key in the spec.
+
+**MLflow.** MLflow picks its own run ids, so tag the run in the program:
+
+```python
+with mlflow.start_run(run_name=os.environ["HPCLAB_ATTEMPT_ID"]):
+    mlflow.set_tags({
+        "hpclab_attempt_id": os.environ["HPCLAB_ATTEMPT_ID"],
+        "hpclab_run_id": os.environ["HPCLAB_RUN_ID"],
+    })
+```
+
+and find it again with
+`mlflow.search_runs(search_all_experiments=True, filter_string="tags.hpclab_attempt_id = '<attempt id>'")`.
+
+The wrapper records the `WANDB_*` and `MLFLOW_*` variables a job ran with in the attempt's
+`env.json` (`env_vars`), which is copied into the ledger. Keys, tokens and passwords are left
+out, and credentials inside a URL are masked. The bundle's own tables do not print tracker
+links.
+
 ## File formats your program can write
 
 * Metrics: `hpclab.metrics/v1` JSONL at `$HPCLAB_METRICS_PATH`, one object per line:

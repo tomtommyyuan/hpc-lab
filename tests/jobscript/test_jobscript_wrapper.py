@@ -407,6 +407,32 @@ def test_setup_lines_run_in_order_in_the_code_dir(harness: Harness) -> None:
     assert harness.dump()["cwd"] == harness.layout.work  # the program still starts in the code dir
 
 
+def test_a_tracker_run_can_take_the_attempt_id(harness: Harness) -> None:
+    """The recipe in docs/experiment-spec.md: a setup line gives W&B the attempt id as its run
+    id. The program sees it, and env.json records it without the API key."""
+    harness.write(
+        runtime={
+            "setup": [
+                'export WANDB_RUN_ID="$HPCLAB_ATTEMPT_ID" WANDB_RESUME=allow WANDB_RUN_GROUP="$HPCLAB_RUN_ID"'
+            ],
+            "env": {"WANDB_PROJECT": "demo", "MLFLOW_EXPERIMENT_NAME": "demo"},
+        }
+    )
+    assert harness.run(env={"WANDB_API_KEY": "0" * 40}) == 0, harness.stderr()
+    wanted = {
+        "WANDB_RUN_ID": ATTEMPT_ID,
+        "WANDB_RUN_GROUP": RUN_ID,
+        "WANDB_RESUME": "allow",
+        "WANDB_PROJECT": "demo",
+        "MLFLOW_EXPERIMENT_NAME": "demo",
+    }
+    seen = harness.dump()["env"]
+    recorded = harness.env_json()["env_vars"]
+    assert {k: seen.get(k) for k in wanted} == wanted
+    assert {k: recorded.get(k) for k in wanted} == wanted
+    assert seen["WANDB_API_KEY"] == "0" * 40 and "WANDB_API_KEY" not in recorded
+
+
 def test_failing_setup_line_stops_before_the_program(harness: Harness) -> None:
     harness.write(runtime={"setup": ["true", "false", "touch should-not-run"]})
     assert harness.run() == EXIT_SETUP_FAILED
