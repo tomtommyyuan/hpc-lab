@@ -24,6 +24,11 @@ compatibility).
   each Python file it edits, the other denies a raw `sbatch`, `scancel` or `scontrol update`
   that would bypass hpclab. Two git hooks (`git config core.hooksPath .githooks`) check staged
   changes and commit messages for lint errors, stale generated docs and personal identifiers.
+- **A warning for SQLite 3.51.0 and 3.51.1.** These versions can deadlock in a lock check, and
+  the controller then stops answering: requests time out. The defect is SQLite's and 3.51.2
+  fixed it. With the same Python and the same hpclab, 7 of 82 demo runs stalled on 3.51.0 and
+  none of 82 on 3.51.2. The controller logs a warning at start, and `hpclab status` lists the
+  problem and what to do about it.
 
 ### Fixed
 
