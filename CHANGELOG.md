@@ -9,6 +9,10 @@ compatibility).
 
 ### Added
 
+- **Linking W&B and MLflow runs.** The spec reference shows how a tracker run takes hpclab's
+  attempt id, so a value in an evidence bundle leads to its tracker run and back. The wrapper
+  records `MLFLOW_*` variables in `env.json` as it already did for `WANDB_*`, without keys,
+  tokens or passwords.
 - **The history of uncertain submissions.** A lost `sbatch` reply that hpclab reconciled used to
   leave no trace in the summaries, and an agent reported "no uncertain submissions". `runs_list`
   and `workflow_get` now carry `uncertain_submissions`, `reconciled` and a one-line

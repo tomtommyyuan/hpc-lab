@@ -1436,8 +1436,8 @@ MAX_DIR_ENTRIES = 100000
 AUTO_LOCKFILES = ("uv.lock", "poetry.lock", "pixi.lock", "Pipfile.lock", "requirements.txt",
                   "environment.yml", "conda-lock.yml")
 ENV_PREFIXES = ("CUDA_", "NCCL_", "OMP_", "MKL_", "TORCH_", "PYTORCH_", "HF_", "TRANSFORMERS_",
-                "XLA_", "JAX_", "TF_", "WANDB_", "CUBLAS_", "CUDNN_", "NVIDIA_", "TRITON_", "UV_",
-                "SLURM_", "MASTER_", "CONDA_")
+                "XLA_", "JAX_", "TF_", "WANDB_", "MLFLOW_", "CUBLAS_", "CUDNN_", "NVIDIA_",
+                "TRITON_", "UV_", "SLURM_", "MASTER_", "CONDA_")
 ENV_NAMES = ("PATH", "LD_LIBRARY_PATH", "PYTHONPATH", "PYTHONHASHSEED", "VIRTUAL_ENV", "WORLD_SIZE",
              "LOCAL_RANK", "RANK", "XDG_CACHE_HOME")
 SECRETISH = re.compile(r"(TOKEN|SECRET|PASSW|CREDENTIAL|AUTH|KEY|PRIVATE|COOKIE|SESSION)", re.I)

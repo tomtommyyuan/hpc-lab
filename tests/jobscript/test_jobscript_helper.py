@@ -277,3 +277,20 @@ def test_secretish_environment_variables_are_not_recorded(
     recorded = helper.interesting_env()
     assert recorded["NCCL_DEBUG"] == "INFO" and recorded["CUDA_VISIBLE_DEVICES"] == "0,1"
     assert "WANDB_API_KEY" not in recorded and "HF_TOKEN" not in recorded
+
+
+def test_tracker_settings_are_recorded_without_their_credentials(
+    helper: types.ModuleType, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """env.json is where an attempt keeps which W&B or MLflow run it logged to."""
+    monkeypatch.setenv("WANDB_RUN_ID", "att_01TEST")
+    monkeypatch.setenv("WANDB_PROJECT", "demo")
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", "https://alice:hunter2@mlflow.example.org")
+    monkeypatch.setenv("MLFLOW_EXPERIMENT_NAME", "demo")
+    monkeypatch.setenv("MLFLOW_TRACKING_PASSWORD", "hunter2")
+    monkeypatch.setenv("MLFLOW_TRACKING_TOKEN", "secret")
+    recorded = helper.interesting_env()
+    assert recorded["WANDB_RUN_ID"] == "att_01TEST" and recorded["WANDB_PROJECT"] == "demo"
+    assert recorded["MLFLOW_TRACKING_URI"] == "https://***@mlflow.example.org"
+    assert recorded["MLFLOW_EXPERIMENT_NAME"] == "demo"
+    assert "MLFLOW_TRACKING_PASSWORD" not in recorded and "MLFLOW_TRACKING_TOKEN" not in recorded
