@@ -3,6 +3,7 @@ use the real tool and parameter names, prompts and resource routes that resolve.
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from typing import Any
@@ -12,9 +13,12 @@ from jsonschema import Draft202012Validator
 from mcp_support import ALL_TOOLS, REPO
 
 from hpclab.bundled import skill_text
-from hpclab.mcp.catalog import DEF_DOCS, SERVER_INSTRUCTIONS, TOOLS, TOOLS_BY_NAME
-from hpclab.mcp.server import PROMPTS, RESOURCES, build_tools, match_resource
+from hpclab.domain.errors import InvalidArgument
+from hpclab.domain.models import ComparisonContract
+from hpclab.mcp.catalog import DEF_DOCS, FLAT_DEFS, SERVER_INSTRUCTIONS, TOOLS, TOOLS_BY_NAME
+from hpclab.mcp.server import PROMPTS, RESOURCES, SHAPE_KEYWORDS, build_tools, match_resource
 from hpclab.services.app import build_registry
+from hpclab.services.recovery import ResourcePatch
 from hpclab.services.registry import Registry
 
 SKILLS = sorted((REPO / "skills").glob("*/SKILL.md"))
@@ -212,6 +216,148 @@ def test_schema_and_controller_agree_on_valid_arguments(
     errors = list(Draft202012Validator(tools[tool].input_schema).iter_errors(args))
     assert not errors, errors[0].message
     registry.get(TOOLS_BY_NAME[tool].method).validate(args)  # raises InvalidArgument if not
+
+
+# ---------------------------------------------------------------------------
+# Flattened models: a one-line shape in the description instead of a nested schema
+# ---------------------------------------------------------------------------
+
+FLATTENED = [
+    ("results_compare", "comparison_contract", ComparisonContract),
+    ("run_recover", "resource_patch", ResourcePatch),
+]
+_FLAT_IDS = [model.__name__ for _, _, model in FLATTENED]
+
+
+def _subschemas(node: Any) -> list[dict[str, Any]]:
+    """A JSON Schema and every schema nested in it (property schemas, items, unions, $defs)."""
+    if isinstance(node, list):
+        return [s for item in node for s in _subschemas(item)]
+    if not isinstance(node, dict):
+        return []
+    out = [node]
+    for key, value in node.items():
+        if key in ("properties", "$defs"):
+            out += [s for sub in value.values() for s in _subschemas(sub)]
+        elif key in ("items", "additionalProperties", "anyOf", "oneOf", "allOf", "prefixItems", "not"):
+            out += _subschemas(value)
+    return out
+
+
+def _shape_of(tools: dict[str, Any], tool: str, param: str) -> str:
+    prop = tools[tool].input_schema["properties"][param]
+    assert set(prop) == {"type", "description"} and prop["type"] == "object", prop
+    prose, sep, shape = prop["description"].partition(" Keys: ")
+    assert sep and len(prose) >= 8 and shape.startswith("{") and shape.endswith("}"), prop["description"]
+    return shape
+
+
+def test_flat_defs_are_the_models_these_tests_cover() -> None:
+    assert {model.__name__ for _, _, model in FLATTENED} == FLAT_DEFS
+
+
+@pytest.mark.parametrize(("tool", "param", "model"), FLATTENED, ids=_FLAT_IDS)
+def test_a_flattened_parameter_is_a_plain_object_whose_description_carries_the_shape(
+    tool: str, param: str, model: Any, tools: dict[str, Any]
+) -> None:
+    shape = _shape_of(tools, tool, param)
+    for sub in _subschemas(model.model_json_schema()):
+        # a keyword the notation cannot say must not vanish from what the agent reads
+        assert set(sub) <= SHAPE_KEYWORDS, (model.__name__, sorted(set(sub) - SHAPE_KEYWORDS))
+        for name in sub.get("properties") or {}:
+            optional = "" if name in (sub.get("required") or []) else r"\?"
+            assert re.search(rf"(?<![\w.]){name}{optional}: ", shape), (model.__name__, name)
+        for value in sub.get("enum") or []:
+            assert json.dumps(value) in shape, (model.__name__, value)
+        if sub.get("default") is not None:
+            assert f" = {json.dumps(sub['default'])}" in shape, (model.__name__, sub["default"])
+        for bound in ("minimum", "maximum"):
+            if bound in sub:
+                assert re.search(rf"(?:\.\.|>=|<=| ){sub[bound]}\b", shape), (
+                    model.__name__,
+                    bound,
+                    sub[bound],
+                )
+
+
+def test_the_shape_notation(tools: dict[str, Any]) -> None:
+    """``key?`` is optional, ``type[]`` an array, quoted values an enum, ``a..b`` bounds, ``= v`` a default."""
+    assert _shape_of(tools, "run_recover", "resource_patch") == (
+        "{time?: string, mem?: string, gpus?: integer 0..64, gpu_type?: string, partition?: string, "
+        "account?: string, qos?: string, cpus?: integer 1..512, nodes?: integer 1..64, "
+        "ntasks_per_node?: integer 1..64, exclude_nodes?: string[], constraint?: string, "
+        "extra_sbatch?: string[]}"
+    )
+    contract = _shape_of(tools, "results_compare", "comparison_contract")
+    for part in (
+        "{treatment?: string[], invariants?: string[], ",
+        "baseline?: {[key]: string|integer|number|boolean|null}, ",
+        "metrics?: {name: string, higher_is_better?: boolean, unit?: string}[], ",
+        "pair_by_seed?: boolean = true, ci_level?: number = 0.95, ",
+        'selection?: {rule?: "final"|"last"|"best_by"|"at_step" = "final", select_metric?: string, '
+        'select_split?: string, mode?: "max"|"min", step?: integer, report_split?: string}, ',
+        'attempt_selection?: "latest_valid"|"first_valid" = "latest_valid", ',
+        'min_n?: integer >=1 = 1, bold_rule?: "none"|"best_mean" = "none"}',
+    ):
+        assert part in contract, part
+
+
+def test_no_tool_carries_the_schema_of_a_flattened_model_or_an_unused_one(tools: dict[str, Any]) -> None:
+    gone = {"ComparisonContract", "SelectionRule", "MetricDecl", "ResourcePatch"}
+    for t in tools.values():
+        schema = t.input_schema
+        defs = schema.get("$defs")
+        assert defs is None or defs, f"{t.name}: an empty $defs is noise"
+        assert not gone & set(defs or {}), (t.name, gone & set(defs or {}))
+        text = json.dumps({k: v for k, v in schema.items() if k != "$defs"}) + json.dumps(defs or {})
+        for name in defs or {}:
+            assert f'"#/$defs/{name}"' in text, f"{t.name}: nothing refers to {name}"
+
+
+@pytest.mark.parametrize(
+    ("tool", "args", "field"),
+    [
+        ("run_recover", {"attempt_id": "a", "resource_patch": {"gpus": 65}}, "resource_patch.gpus"),
+        ("run_recover", {"attempt_id": "a", "resource_patch": {"memory": "8G"}}, "resource_patch.memory"),
+        ("run_recover", {"attempt_id": "a", "resource_patch": {"exclude_nodes": "n1"}}, "exclude_nodes"),
+        ("results_compare", {"comparison_contract": {"min_n": 0}}, "comparison_contract.min_n"),
+        (
+            "results_compare",
+            {"comparison_contract": {"selection": {"rule": "best"}}},
+            "comparison_contract.selection.rule",
+        ),
+        (
+            "results_compare",
+            {"comparison_contract": {"metrics": [{"unit": "nats"}]}},
+            "comparison_contract.metrics.0.name",
+        ),
+    ],
+)
+def test_the_controller_validates_what_a_flattened_schema_no_longer_spells_out(
+    tool: str, args: dict[str, Any], field: str, tools: dict[str, Any], registry: Registry
+) -> None:
+    base = {"idempotency_key": "k", "planned_run_set_ref": "e", "metric_names": ["acc"]}
+    args = {k: v for k, v in base.items() if k in tools[tool].input_schema["properties"]} | args
+    # the advertised schema lets the nested value through ...
+    assert not list(Draft202012Validator(tools[tool].input_schema).iter_errors(args))
+    # ... and the controller, which parses with the same model as before, names the field
+    with pytest.raises(InvalidArgument) as caught:
+        registry.get(TOOLS_BY_NAME[tool].method).validate(args)
+    assert field in json.dumps(caught.value.details), caught.value.details
+
+
+def _context_chars(tools: dict[str, Any]) -> int:
+    """What a client puts into the model's context for hpclab in every session: each tool's
+    description and input schema (compact JSON) and the server instructions. Output schemas are
+    not shown to the model."""
+    schemas = (json.dumps(t.input_schema, separators=(",", ":"), ensure_ascii=False) for t in tools.values())
+    return len(SERVER_INSTRUCTIONS) + sum(len(t.description) for t in tools.values()) + sum(map(len, schemas))
+
+
+def test_the_catalog_fits_its_context_budget(tools: dict[str, Any]) -> None:
+    """About 11,900 tokens at 3.6 characters per token. Raise the ceiling on purpose, not by drift:
+    a nested model whose field names explain themselves can join ``FLAT_DEFS`` instead."""
+    assert _context_chars(tools) <= 43_000
 
 
 _CALL = re.compile(r"`([a-z][a-z0-9_]*)\(([^`]*)\)`")

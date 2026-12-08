@@ -53,6 +53,16 @@ compatibility).
   through Trusted Publishing, with no token in the repository. The setup on PyPI, which only
   the project owner can do, is in CONTRIBUTING.md.
 
+### Changed
+
+- **Smaller tool schemas.** The 17 tool descriptions and input schemas are in the agent's
+  context in every session. The comparison contract of `results_compare` and the resource patch
+  of `run_recover` are no longer sent as nested JSON Schemas. Each is a plain object whose
+  description gives the shape on one line (`{time?: string, gpus?: integer 0..64, ...}`). With a
+  shorter `idempotency_key` text this takes about 3,100 characters (7%) off what the model
+  reads. The controller validates the arguments with the same models as before and names the
+  field it rejects. A test keeps the catalog under a size ceiling.
+
 ### Fixed
 
 - **Simulator results that depended on the machine's speed.** `sbatch` in the simulator stores

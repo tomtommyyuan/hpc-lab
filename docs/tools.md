@@ -134,7 +134,7 @@ Freeze an ExperimentSpec into an immutable plan: snapshots the project code (con
 
 | name | type | required | default | description |
 |---|---|---|---|---|
-| `idempotency_key` | string | yes |  | Your key for this request. Retrying with the same key and arguments (e.g. after a lost reply) returns the original result; reusing it with other arguments is rejected. Use a new key for a new request. |
+| `idempotency_key` | string | yes |  | Your key for this request: a retry with the same key and arguments returns the original result, other arguments with it are rejected. New request, new key. |
 | `spec` | object |  |  | ExperimentSpec as an object (alternative to spec_path): name, cluster, entrypoint.argv, matrix, seeds, resources, outputs, smoke, budget, evaluation, comparison. code.project_root defaults to the working directory. |
 | `spec_path` | string |  |  | Path to an ExperimentSpec YAML, e.g. 'hpclab.yaml'. Relative paths resolve against the agent's working directory; the spec's code.project_root resolves against the YAML's directory. |
 | `cluster_id` | string |  |  | Override spec.cluster (a registered cluster id). |
@@ -188,7 +188,7 @@ Submit ONE prepared run to Slurm (for a whole matrix use workflow_submit). Retur
 |---|---|---|---|---|
 | `run_id` | string | yes |  | Run to execute (runs[].run_id from experiment_prepare, or run_id from run_recover). |
 | `execution_plan_hash` | string | yes |  | The exec_plan_hash to execute: runs[].exec_plan_hash from experiment_prepare, or exec_plan_hash from run_recover. Each execution plan can be used once. |
-| `idempotency_key` | string | yes |  | Your key for this request. Retrying with the same key and arguments (e.g. after a lost reply) returns the original result; reusing it with other arguments is rejected. Use a new key for a new request. |
+| `idempotency_key` | string | yes |  | Your key for this request: a retry with the same key and arguments returns the original result, other arguments with it are rejected. New request, new key. |
 | `force_without_gate` | boolean |  | `false` | Submit a main run before its smoke gate passed. Requires reason; avoid unless the user insists. |
 | `reason` | string |  |  | Why the smoke gate is bypassed (recorded in the ledger). Required with force_without_gate. |
 
@@ -208,7 +208,7 @@ Dispatch every run of a prepared plan, at most max_parallel active at once; the 
 
 | name | type | required | default | description |
 |---|---|---|---|---|
-| `idempotency_key` | string | yes |  | Your key for this request. Retrying with the same key and arguments (e.g. after a lost reply) returns the original result; reusing it with other arguments is rejected. Use a new key for a new request. |
+| `idempotency_key` | string | yes |  | Your key for this request: a retry with the same key and arguments returns the original result, other arguments with it are rejected. New request, new key. |
 | `plan_id` | string |  |  | Plan to dispatch: plan_id from experiment_prepare, or the recovery plan_id from run_recover(selector=...). |
 | `prepared_experiment_id` | string |  |  | Alternative to plan_id: dispatch the experiment's latest ready plan. |
 | `plan_hash` | string |  |  | Optional guard: the plan_hash returned by experiment_prepare. Dispatch is refused if the plan differs from the one reviewed. |
@@ -334,7 +334,7 @@ Cancel one attempt after re-verifying its live Slurm identity (job id, owner, su
 |---|---|---|---|---|
 | `attempt_id` | string | yes |  | Attempt to cancel (attempts[].attempt_id from run_inspect). |
 | `expected_version` | integer | yes |  | The attempt's current version (attempts[].version from run_inspect). A stale version gets version_conflict with details.current_version. |
-| `idempotency_key` | string | yes |  | Your key for this request. Retrying with the same key and arguments (e.g. after a lost reply) returns the original result; reusing it with other arguments is rejected. Use a new key for a new request. |
+| `idempotency_key` | string | yes |  | Your key for this request: a retry with the same key and arguments returns the original result, other arguments with it are rejected. New request, new key. |
 | `reason` | string |  |  | Why it is cancelled (recorded in the ledger). |
 | `mode` | `"cancel"` \| `"request_checkpoint"` |  | `"cancel"` | 'cancel' (default) or 'request_checkpoint' (ask the job to checkpoint and exit). |
 
@@ -354,12 +354,12 @@ Diagnose a stopped attempt and build a recovery execution plan for the SAME run 
 
 | name | type | required | default | description |
 |---|---|---|---|---|
-| `idempotency_key` | string | yes |  | Your key for this request. Retrying with the same key and arguments (e.g. after a lost reply) returns the original result; reusing it with other arguments is rejected. Use a new key for a new request. |
+| `idempotency_key` | string | yes |  | Your key for this request: a retry with the same key and arguments returns the original result, other arguments with it are rejected. New request, new key. |
 | `attempt_id` | string |  |  | Stopped attempt to recover (the failed attempt_id from run_inspect or runs_list). Give this or selector. |
 | `selector` | `RecoverySelector` |  |  | Batch recovery over a workflow, e.g. {"workflow_id": "wf_...", "cells": "missing_valid"}; cells may also be {"diagnosis_in": ["node_fail"]} or {"run_ids": ["run_..."]}. |
 | `strategy` | `"retry"` \| `"resume"` \| `"adjust_resources"` |  |  | 'retry', 'resume' or 'adjust_resources' (default: suggested by the diagnosis). |
 | `checkpoint_ref` | string |  |  | Checkpoint artifact (id or hpclab://artifacts/<id>, role checkpoint) to resume from (default: the newest valid one of this run). |
-| `resource_patch` | `ResourcePatch` |  |  | Resource changes for adjust_resources (or resume), e.g. {"mem": "16G"} or {"time": "12:00:00"}. Validated against partition limits. |
+| `resource_patch` | object |  |  | Resource changes for adjust_resources (or resume), e.g. {"mem": "16G"} or {"time": "12:00:00"}; the keys of `resources` in the spec (mem per node, cpus per task, extra_sbatch: allow-listed #SBATCH flags). Validated against partition limits. Keys: {time?: string, mem?: string, gpus?: integer 0..64, gpu_type?: string, partition?: string, account?: string, qos?: string, cpus?: integer 1..512, nodes?: integer 1..64, ntasks_per_node?: integer 1..64, exclude_nodes?: string[], constraint?: string, extra_sbatch?: string[]} |
 
 `RecoverySelector`: Batch recovery over the cells of one workflow.
 
@@ -379,24 +379,6 @@ Diagnose a stopped attempt and build a recovery execution plan for the SAME run 
 | field | type | required | default | description |
 |---|---|---|---|---|
 | `run_ids` | array of string | yes |  | Run ids to select. |
-
-`ResourcePatch`: Resource fields a recovery may change. Everything else about the Run stays frozen.
-
-| field | type | required | default | description |
-|---|---|---|---|---|
-| `time` | string |  |  | New time limit, e.g. '12:00:00'. |
-| `mem` | string |  |  | New memory per node, e.g. '64G'. |
-| `gpus` | integer (0..64) |  |  | New GPU count. |
-| `gpu_type` | string |  |  | New GPU type. |
-| `partition` | string |  |  | New partition. |
-| `account` | string |  |  | New Slurm account. |
-| `qos` | string |  |  | New QoS. |
-| `cpus` | integer (1..512) |  |  | New CPUs per task. |
-| `nodes` | integer (1..64) |  |  | New node count. |
-| `ntasks_per_node` | integer (1..64) |  |  | New tasks per node. |
-| `exclude_nodes` | array of string |  |  | Nodes to avoid, e.g. ['node-12']. |
-| `constraint` | string |  |  | Slurm --constraint expression. |
-| `extra_sbatch` | array of string |  |  | Extra raw #SBATCH options. |
 
 **Result `data` fields**
 
@@ -465,7 +447,7 @@ Extract metrics from digest-verified outputs with a registered evaluator (hpclab
 
 | name | type | required | default | description |
 |---|---|---|---|---|
-| `idempotency_key` | string | yes |  | Your key for this request. Retrying with the same key and arguments (e.g. after a lost reply) returns the original result; reusing it with other arguments is rejected. Use a new key for a new request. |
+| `idempotency_key` | string | yes |  | Your key for this request: a retry with the same key and arguments returns the original result, other arguments with it are rejected. New request, new key. |
 | `attempt_id` | string |  |  | Evaluate this one attempt. Give this or run_set_ref. |
 | `run_set_ref` | string |  |  | experiment_id, plan_id or workflow_id: evaluate every finished run that lacks an evaluation. |
 | `input_artifact_refs` | array of string |  |  | Artifact ids to feed the evaluator (default: the spec's evaluation.output). |
@@ -492,44 +474,10 @@ Compare methods over the PLANNED run set: every planned main run appears as incl
 | `planned_run_set_ref` | string | yes |  | experiment_id, plan_id or workflow_id defining the planned denominator (usually the experiment_id). |
 | `metric_names` | array of string | yes |  | Metrics to compare, e.g. ['acc', 'loss'] (names from the evaluations / spec.comparison.metrics). |
 | `expected_seeds` | array of integer |  |  | Seeds the plan must contain, e.g. [1, 2, 3]; a mismatch with the plan is an error (guards against a wrong run set). |
-| `comparison_contract` | `ComparisonContract` |  |  | Override the spec's comparison contract: {treatment, invariants, baseline, metrics, pair_by_seed, ci_level, selection, attempt_selection, min_n, bold_rule}. |
+| `comparison_contract` | object |  |  | Override the spec's comparison contract (the keys of `comparison` in the spec). treatment: axes that may differ between groups, e.g. ['method']; invariants: what must match (default split, evaluator, dataset); baseline: the baseline group's treatment values, e.g. {"method": "erm"}. selection: the record a number comes from; rule final is the record marked final, best_by needs select_metric, select_split (not the report_split) and mode, at_step needs step. attempt_selection: which valid attempt of a run counts; min_n: included seeds a cell needs before its value is reported. Keys: {treatment?: string[], invariants?: string[], baseline?: {[key]: string\|integer\|number\|boolean\|null}, metrics?: {name: string, higher_is_better?: boolean, unit?: string}[], pair_by_seed?: boolean = true, ci_level?: number = 0.95, selection?: {rule?: "final"\|"last"\|"best_by"\|"at_step" = "final", select_metric?: string, select_split?: string, mode?: "max"\|"min", step?: integer, report_split?: string}, attempt_selection?: "latest_valid"\|"first_valid" = "latest_valid", min_n?: integer >=1 = 1, bold_rule?: "none"\|"best_mean" = "none"} |
 | `evaluation_refs` | array of string |  |  | Use exactly these evaluation ids (e.g. from a custom evaluator) instead of the default selection. |
 | `exclusions` | array of `ExclusionSpec` |  |  | [{run_id, reason}] planned runs to exclude from the statistics; each is disclosed with its reason. |
-| `idempotency_key` | string |  |  | Optional. Your key for this request. Retrying with the same key and arguments (e.g. after a lost reply) returns the original result; reusing it with other arguments is rejected. Use a new key for a new request. |
-
-`ComparisonContract`: What may differ (treatment) and what must match (invariants) between compared runs.
-
-| field | type | required | default | description |
-|---|---|---|---|---|
-| `treatment` | array of string |  |  | Axes that may differ between groups, e.g. ['method']. |
-| `invariants` | array of string |  |  | Properties that must match across compared results (default split, evaluator, dataset). |
-| `baseline` | object of string \| integer \| number \| boolean \| null |  |  | Treatment values of the baseline group, e.g. {"method": "baseline"}. |
-| `metrics` | array of `MetricDecl` |  |  | Metric declarations: [{name, higher_is_better, unit}]. |
-| `pair_by_seed` | boolean |  | `true` | Pair differences by seed (default true). |
-| `ci_level` | number |  | `0.95` | Confidence level of intervals (default 0.95). |
-| `selection` | `SelectionRule` |  |  | Which record a reported number comes from. |
-| `attempt_selection` | `"latest_valid"` \| `"first_valid"` |  | `"latest_valid"` | Which valid attempt of a run counts: latest_valid (default) or first_valid. |
-| `min_n` | integer (1..) |  | `1` | Minimum included seeds per cell before a value is reported (default 1). |
-| `bold_rule` | `"none"` \| `"best_mean"` |  | `"none"` | 'none' (default) or 'best_mean'. |
-
-`MetricDecl`
-
-| field | type | required | default | description |
-|---|---|---|---|---|
-| `name` | string | yes |  | Metric name, e.g. 'acc'. |
-| `higher_is_better` | boolean |  |  | Direction of improvement. |
-| `unit` | string |  |  | Unit, e.g. 'fraction' or 'nats'. |
-
-`SelectionRule`: Which record/checkpoint a reported number comes from. Selecting the best checkpoint on the same split that is reported is a leakage risk; ``results_compare`` refuses it (``selection_leak``) unless explicitly declared otherwise.
-
-| field | type | required | default | description |
-|---|---|---|---|---|
-| `rule` | `"final"` \| `"last"` \| `"best_by"` \| `"at_step"` |  | `"final"` | 'final' (the record marked final, default), 'last', 'best_by' (needs select_metric/select_split/mode) or 'at_step'. |
-| `select_metric` | string |  |  | Metric used to pick the record for best_by. |
-| `select_split` | string |  |  | Split used to pick the record for best_by (must differ from report_split). |
-| `mode` | `"max"` \| `"min"` |  |  | 'max' or 'min' for best_by. |
-| `step` | integer |  |  | Step for at_step. |
-| `report_split` | string |  |  | Split whose values are reported. |
+| `idempotency_key` | string |  |  | Optional. Your key for this request: a retry with the same key and arguments returns the original result, other arguments with it are rejected. New request, new key. |
 
 `ExclusionSpec`: Remove one planned run from the statistics. The reason is mandatory and disclosed.
 
@@ -555,7 +503,7 @@ Build a paper-ready evidence bundle from a comparison: Markdown summary, LaTeX b
 | name | type | required | default | description |
 |---|---|---|---|---|
 | `purpose` | string | yes |  | What the bundle is for, shown in the summary, e.g. 'Table 2, NeurIPS draft'. |
-| `idempotency_key` | string | yes |  | Your key for this request. Retrying with the same key and arguments (e.g. after a lost reply) returns the original result; reusing it with other arguments is rejected. Use a new key for a new request. |
+| `idempotency_key` | string | yes |  | Your key for this request: a retry with the same key and arguments returns the original result, other arguments with it are rejected. New request, new key. |
 | `comparison_ref` | string |  |  | comparison_id from results_compare, or hpclab://comparisons/<id>. |
 | `planned_run_set_ref` | string |  |  | Alternative to comparison_ref: experiment/plan/workflow id to compare and export in one step (needs metric_names). |
 | `evaluation_refs` | array of string |  |  | With planned_run_set_ref: use exactly these evaluation ids. |
@@ -617,7 +565,7 @@ Stop a matrix: closes dispatch atomically and cancels never-dispatched cells. sc
 | `workflow_id` | string | yes |  | Workflow to cancel (workflow_id from workflow_submit). |
 | `expected_version` | integer | yes |  | The workflow's current version (from hpclab://workflows/<workflow_id>). A stale version gets version_conflict with details.current_version. |
 | `scope` | `"queued_only"` \| `"all_managed"` |  | `"queued_only"` | 'queued_only' (default): stop dispatching, cancel undispatched cells. 'all_managed': also cancel running/queued jobs. |
-| `idempotency_key` | string | yes |  | Your key for this request. Retrying with the same key and arguments (e.g. after a lost reply) returns the original result; reusing it with other arguments is rejected. Use a new key for a new request. |
+| `idempotency_key` | string | yes |  | Your key for this request: a retry with the same key and arguments returns the original result, other arguments with it are rejected. New request, new key. |
 
 **Result `data` fields**
 
