@@ -2072,6 +2072,12 @@ def render_usage(data: Mapping[str, Any]) -> RenderableType:
         parts.append(T("visibility: accounting unavailable — numbers below are incomplete", "bold red"))
     else:
         parts.append(T(f"visibility: full (PrivateData={data.get('private_data') or 'none'})", "dim"))
+    det = data.get("details") or {}
+    # Accounting has no record of jobs hpclab ran: the numbers below are a lower bound. Said as
+    # loudly as "only your jobs are visible", and before the numbers.
+    behind = (det.get("ledger_check") or {}).get("message")
+    if behind:
+        parts.append(T(f"accounting: {behind}", "bold yellow"))
     rows = data.get("rows") or []
     group_cols = list(data.get("group_by") or [])
     t = table(*group_cols, "jobs", "GPU-h", "by state", "waste", "queue wait (med)", "walltime used (med)")
@@ -2111,7 +2117,12 @@ def render_usage(data: Mapping[str, Any]) -> RenderableType:
         if key == "account" and vis != "full":
             continue
         label = "your total" if key == "self" else f"{key} total"
-        line = kv(label, f"{tot.get('jobs')} job(s) · {gpuh(tot.get('gpu_hours'))} allocated")
+        hours = gpuh(tot.get("gpu_hours"))
+        if behind and hours != "unknown":
+            hours = f"≥{hours} allocated (lower bound)"
+        else:
+            hours += " allocated"
+        line = kv(label, f"{tot.get('jobs')} job(s) · {hours}")
         if tot.get("gpu_count_unknown_jobs"):
             line.append(
                 f" · {tot['gpu_count_unknown_jobs']} job(s) with unknown GPU count (lower bound)",
@@ -2131,7 +2142,6 @@ def render_usage(data: Mapping[str, Any]) -> RenderableType:
                 + (f" · {now['note']}" if now.get("note") else ""),
             )
         )
-    det = data.get("details") or {}
     if det.get("window_truncated"):
         parts.append(
             T("partial report (time budget reached): re-run to continue; finished days are cached", "yellow")

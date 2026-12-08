@@ -7,7 +7,9 @@ decoded reasons. Every number is read from a stored record; nothing is estimated
 
 The only remote call is the optional usage section (``account=...``), which is exactly
 ``usage_report(scope="account")`` for the same window, including its visibility label: under
-``self_only`` the section says the numbers are the caller's own jobs, not lab totals.
+``self_only`` the section says the numbers are the caller's own jobs, not lab totals. And when
+the report's ledger cross-check finds accounting without a record of jobs hpclab ran, the
+section says so first and gives the GPU-hours as a lower bound.
 """
 
 from __future__ import annotations
@@ -34,6 +36,7 @@ MAX_EXPERIMENTS = 50
 MAX_ITEMS = 50
 LONG_PENDING_S = 4 * 3600
 QUIET_LOOKBACK = timedelta(days=30)
+USAGE_DETAIL_MAX = 600  # the usage report's reasons for incomplete coverage, in the digest's own
 # E (completed, evaluation pending) has no valid result yet: unfinished, but never a failure
 UNFINISHED_CODES = ("P", "S", "Q", "R", "E", "U", "?")
 
@@ -566,11 +569,17 @@ def render_markdown(d: DigestData) -> str:
                 lines.append(
                     f"**visibility: {u.visibility}** - Slurm showed only your own jobs; these are NOT lab totals."
                 )
+            # Accounting has no record of jobs hpclab ran: as loud as the visibility line, and
+            # the sum below is then a lower bound.
+            behind = u.details.ledger_check.message
+            if behind:
+                lines.append(f"**accounting is behind or incomplete** - {behind}.")
             key = "account" if "account" in u.totals else "self"
             t = u.totals[key]
             lines.append(
-                f"- {'Account' if key == 'account' else 'Your'} allocated GPU-hours: {_hours(t.gpu_hours)} "
-                f"over {t.jobs} job(s) (allocated, not utilization)."
+                f"- {'Account' if key == 'account' else 'Your'} allocated GPU-hours: "
+                f"{'at least ' if behind else ''}{_hours(t.gpu_hours)} over {t.jobs} job(s) "
+                f"(allocated, not utilization{'; a lower bound' if behind else ''})."
             )
             if t.wasted_gpu_hours_by_cause:
                 waste = ", ".join(f"{k} {_hours(v)}" for k, v in t.wasted_gpu_hours_by_cause.items())
@@ -649,11 +658,13 @@ def lab_digest(
             target = ids[0]
         try:
             usage = usage_report(ctx, cluster_id=target, scope="account", account=account, since=s, until=e)
+            # "partial" alone does not say what is missing: the usage report's own reasons do.
+            why = "".join(f"; {m}" for m in usage.coverage.missing)
             coverage.add(
                 "usage_report",
                 "ok" if usage.coverage.complete else "partial",
                 observed_at=usage.observed_at,
-                detail=f"visibility {usage.visibility}",
+                detail=f"visibility {usage.visibility}{why}"[:USAGE_DETAIL_MAX],
             )
         except HpcLabError as exc:
             usage_error = {"code": str(exc.code), "message": exc.message, "retryable": exc.retryable}

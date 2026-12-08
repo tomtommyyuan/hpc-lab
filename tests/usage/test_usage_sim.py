@@ -9,7 +9,10 @@ from pathlib import Path
 import pytest
 
 from hpclab.domain.clock import FakeClock, iso
+from hpclab.services.jobscript import job_name_for
+from hpclab.services.observe import poll_cluster
 from hpclab.services.usage import FINALIZE_MARGIN_S, floor_day, usage_report
+from hpclab.testing.factories import make_attempt, make_experiment, make_plan, make_run
 from hpclab.testing.simctx import sim_context
 
 pytestmark = pytest.mark.sim
@@ -94,3 +97,53 @@ def test_second_call_reads_only_the_live_tail(tmp_path: Path) -> None:
         assert second.details.queried_windows == [f"{iso(tail_start)}..{iso(clock.now())}"]
         assert second.totals["account"].gpu_hours == pytest.approx(first.totals["account"].gpu_hours)
         assert second.totals["account"].gpu_hours == pytest.approx(8.0, abs=0.01)
+
+
+def test_accounting_that_fell_behind_shows_through_a_job_the_observer_saw_end(tmp_path: Path) -> None:
+    # What the cross-check compares in production: the ledger row is written by the real
+    # observer from squeue, the accounting records come through the real sacct adapter.
+    clock = FakeClock(datetime.now(UTC))  # the real time, frozen (see the test above)
+    with sim_context(tmp_path, clock=clock, min_job_age_s=3600.0) as env:
+        now = time.time()
+        with env.ctx.db.tx() as tx:
+            exp = make_experiment(tx, cluster_id="sim")
+            attempt = make_attempt(
+                tx,
+                make_run(tx, exp, make_plan(tx, exp)),
+                phase="job_identified",
+                scheduler_state="PENDING",
+                cluster_id="sim",
+                job_id=None,
+            )
+            row = tx.one("SELECT submit_token FROM attempts WHERE attempt_id=?", (attempt,))
+            assert row is not None
+        # The job hpclab submitted: it ran for two hours and ended half a minute ago, so squeue
+        # still lists it (MinJobAge) when the observer looks.
+        job_id = str(
+            env.sim.inject_job(
+                name=job_name_for("train", row["submit_token"]),
+                submit_time=now - 3 * H,
+                start_time=now - 2 * H,
+                end_time=now - 30,
+                gpus=2,
+            )
+        )
+        with env.ctx.db.tx() as tx:
+            tx.execute("UPDATE attempts SET job_id=? WHERE attempt_id=?", (job_id, attempt))
+        poll_cluster(env.ctx, cluster_id="sim", force=True)
+        seen = env.ctx.db.one("SELECT phase, scheduler_state FROM attempts WHERE attempt_id=?", (attempt,))
+        assert seen is not None and (seen["phase"], seen["scheduler_state"]) == ("terminal", "COMPLETED")
+
+        env.sim.set_faults(accounting_lag_s=12 * 24 * H)  # slurmdbd stopped ingesting 12 days ago
+        clock.advance(600)  # the job ended longer ago than the accounting lag
+        behind = usage_report(env.ctx, cluster_id="sim", scope="self", since="1d")
+        assert behind.details.failed_windows == [] and behind.totals["self"].jobs == 0
+        assert not behind.coverage.complete
+        assert behind.details.ledger_check.missing_job_ids == [job_id]
+        assert [s.status for s in behind.coverage.sources if s.name == "sacct"][-1] == "stale"
+
+        env.sim.clear_faults()  # slurmdbd has caught up
+        data = usage_report(env.ctx, cluster_id="sim", scope="self", since="1d")
+        assert data.coverage.complete and data.details.ledger_check.jobs_checked == 1
+        total = data.totals["self"]
+        assert total.managed_jobs == 1 and total.gpu_hours == pytest.approx(4.0, abs=0.05)

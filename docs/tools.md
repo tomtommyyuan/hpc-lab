@@ -629,7 +629,7 @@ Stop a matrix: closes dispatch atomically and cancels never-dispatched cells. sc
 
 **GPU usage report** — read-only · idempotent · open-world · controller method `usage_report` (`hpclab.services.usage:usage_report`)
 
-Allocated GPU-hours (GPUs × wall time, not utilization) from Slurm accounting for me (scope='self') or a lab account (scope='account') over a window (default: last 7 days, max 93), grouped by user/partition/gpu_type/state/..., with waste by cause (diagnosis class for hpclab runs), median queue wait and walltime accuracy. `visibility` says whether other users' jobs were visible: when it is 'self_only' (PrivateData hides them) there are no lab totals — say so instead of presenting a partial sum. Long windows may return partial results (coverage incomplete; call again to continue). Not a leaderboard.
+Allocated GPU-hours (GPUs × wall time, not utilization) from Slurm accounting for me (scope='self') or a lab account (scope='account') over a window (default: last 7 days, max 93), grouped by user/partition/gpu_type/state/..., with waste by cause (diagnosis class for hpclab runs), median queue wait and walltime accuracy. `visibility` says whether other users' jobs were visible: when it is 'self_only' (PrivateData hides them) there are no lab totals — say so instead of presenting a partial sum. Long windows may return partial results (coverage incomplete; call again to continue). Accounting can be behind without an error, so it is cross-checked against the jobs hpclab itself ran: when it has no record of some of them, coverage is incomplete and the GPU-hours are a lower bound — report them as 'at least'. Jobs submitted outside hpclab cannot be cross-checked. Not a leaderboard.
 
 **Parameters**
 

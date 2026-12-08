@@ -265,8 +265,12 @@ def _s_usage(d: Any) -> str:
     key = "account" if isinstance(totals, dict) and "account" in totals else "self"
     tot = totals.get(key) if isinstance(totals, dict) else None
     gh = _g(tot, "gpu_hours")
+    # Accounting has no record of jobs hpclab ran (usage.LedgerCheck): the sum is a lower bound,
+    # and the one line an agent may read must not carry it as the total.
+    check = _g(d, "details", "ledger_check")
+    behind = _g(check, "jobs_missing")
     gh_s = (
-        f"{_num(gh)} allocated GPU-h ({key}, {_g(tot, 'jobs')} jobs)"
+        f"{'at least ' if behind else ''}{_num(gh)} allocated GPU-h ({key}, {_g(tot, 'jobs')} jobs)"
         if isinstance(gh, (int, float))
         else "GPU-h unknown"
     )
@@ -276,6 +280,11 @@ def _s_usage(d: Any) -> str:
         if _g(d, "scope") == "account" and vis != "full"
         else ""
     )
+    if behind:
+        tail += (
+            f"; Slurm accounting has no record of {behind} of {_g(check, 'jobs_checked')} hpclab job(s): "
+            "a lower bound"
+        )
     return f"{_g(d, 'scope')} usage on {_g(d, 'cluster_id')} {_g(d, 'since')} → {_g(d, 'until')}: {gh_s}; visibility {vis}{tail}"
 
 

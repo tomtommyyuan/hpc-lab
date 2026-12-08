@@ -54,6 +54,26 @@ PrivateData hides them (it cannot be read from here), so these numbers are NOT a
 GPU-hours are allocated hours (GPUs x wall time), not measured utilization
 ```
 
+**Accounting can be behind.** `sacct` reads slurmdbd, and slurmdbd can stop ingesting for hours or
+days while it keeps answering: the report then comes back without an error and without the recent
+jobs. hpclab cross-checks every report against its own ledger. A job it submitted, saw run and saw
+end more than the accounting lag ago (at least 5 minutes) must have an accounting record; if one
+has none, the report says so above the numbers, coverage is incomplete and the totals are a lower
+bound:
+
+```text
+usage on sim · user alice · 2026-08-02T12:00 → 2026-09-01T12:00
+visibility: full (PrivateData=none)
+accounting: Slurm accounting has no record of 3 of 3 job(s) hpclab ran in this window (the newest accounting
+record ends 2026-08-20T12:00Z, the oldest missing job ended 2026-08-30T12:00Z): GPU-hours are a lower bound
+...
+your total: 2 job(s) · ≥4.00 GPU-h allocated (lower bound)
+```
+
+This finds one kind of staleness only: the kind that hides a job hpclab knows about. Jobs submitted
+outside hpclab cannot be cross-checked, so a window in which nothing ran through hpclab is not
+checked at all, and an account report is checked with your own hpclab jobs, not your students'.
+
 It is not a leaderboard: there are no scores or rankings, and waste is grouped by cause so you can
 decide what to fix (a bad environment, time limits, a flaky node), not whom to blame.
 
