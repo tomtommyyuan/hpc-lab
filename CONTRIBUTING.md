@@ -57,14 +57,14 @@ runtime dependency needs a strong reason.
 
 ## Tests
 
-3,861 tests (`uv run pytest --co | tail -1`; add `-m "not slow"` etc. to count a subset).
+4,049 tests (`uv run pytest --co | tail -1`; add `-m "not slow"` etc. to count a subset).
 Markers are declared in `pyproject.toml`:
 
 | Command | What runs | Time (M-series laptop) |
 |---|---|---|
-| `uv run pytest -m "not sim and not slow"` | The fast suite (3,745 tests): units, services against a fake clock and fake adapters, parsers against recorded real Slurm output, MCP contracts, CLI, docs | under 3 min |
-| `uv run pytest -m sim` | End-to-end tests that run real local processes through the simulator (116) | about 9 min |
-| `uv run pytest -m "not slow"` | Everything except the slow simulator tests (3,842 tests); the pre-merge check | |
+| `uv run pytest -m "not sim and not slow"` | The fast suite (3,931 tests): units, services against a fake clock and fake adapters, parsers against recorded real Slurm output, MCP contracts, CLI, docs | under 3 min |
+| `uv run pytest -m sim` | End-to-end tests that run real local processes through the simulator (118) | about 9 min |
+| `uv run pytest -m "not slow"` | Everything except the slow simulator tests (4,030 tests); the pre-merge check | |
 | `uv run pytest` | Everything | |
 | `uv run pytest tests/<area> -q` | One area while you work | |
 
