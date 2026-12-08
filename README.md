@@ -27,7 +27,7 @@ It targets the failure modes that eat research weeks on shared university cluste
 | PIs can't see where the lab's GPU-hours went | `usage_report` by user / partition / state with waste by cause, honest about Slurm's `PrivateData` visibility. |
 
 > **Status: 0.1.0 alpha.** Tested with a process-level Slurm simulator, recorded real Slurm output
-> and 4,049 tests. It has run end to end on one real Slurm cluster (37 jobs); no benchmark from
+> and 4,318 tests. It has run end to end on one real Slurm cluster (37 jobs); no benchmark from
 > a real cluster is published yet. Read [what is and is not guaranteed](docs/guarantees.md).
 
 ## Quick start (no cluster needed)
@@ -117,7 +117,7 @@ Details: [docs/architecture.md](docs/architecture.md).
 | `artifact_read` | Bounded, stale-safe read of one artifact |
 | `evaluation_collect` | Extract metrics with a registered evaluator (idempotent, provenance-carrying) |
 | `results_compare` | Planned-denominator comparison: coverage, mean ± std, paired differences with intervals, integrity disclosure |
-| `evidence_export` | Evidence bundle: Markdown summary, LaTeX (booktabs) and CSV tables, JSON manifest |
+| `evidence_export` | Evidence bundle: Markdown summary, LaTeX (booktabs) and CSV tables, JSON manifest, optional HTML report |
 | `evidence_verify` | Recompute a bundle and check a manuscript's numbers (record consistency, not science) |
 | `workflow_cancel` | Stop dispatch; cancel queued or all managed cells with identity checks |
 | `usage_report` | GPU-hours by user / partition / state, waste by cause, visibility-honest |
@@ -125,7 +125,7 @@ Details: [docs/architecture.md](docs/architecture.md).
 Resources: `hpclab://experiments` (start here in a new session), `experiments/{id}`,
 `operations/{id}`, `plans/{id}` (+ `/script`, `/script/full`), `workflows/{id}` (+ `/grid`),
 `runs/{id}`, `artifacts/{id}`, `evaluations/{id}`, `comparisons/{id}`, `evidence/{id}` (+
-`/summary.md`, `/table.tex`, `/table.csv`, `/manifest.json`), `trace/{bundle}:{cell}`.
+`/summary.md`, `/table.tex`, `/table.csv`, `/manifest.json`, `/report.html`), `trace/{bundle}:{cell}`.
 
 Prompts and skills: `plan_experiment`, `diagnose_run`, `write_results`, `onboard_cluster` and
 `lab_overview` return the playbooks in [`skills/`](skills) (`hpclab-experiment-design`,

@@ -19,6 +19,14 @@ compatibility).
   `submission_note` naming each job and how it was matched. `run_inspect` gives the outcome,
   duration and evidence for each attempt. The MCP text and the CLI views print the note. What
   the event log cannot answer is reported as unknown, never as reconciled or as zero.
+- **An HTML evidence report for readers without hpclab.** `hpclab export --format
+  md,latex,csv,json,html` (or `formats=[..., "html"]` in `evidence_export`) adds `report.html` to
+  a bundle: one self-contained page with the results table, every missing, failed and excluded
+  seed with its reason, the integrity disclosures, and the provenance chain of each value, one
+  click from its cell. It loads nothing, runs no script and prints, so a PI can open it from an
+  email. Its numbers come from the same helpers as `summary.md`. The report has to be asked for:
+  the format list is part of an export's idempotency identity, so the default list stays as it
+  was.
 - **Continuous integration.** GitHub Actions runs Ruff, mypy, the generated-docs check, the fast
   suite on Ubuntu and macOS, the simulator suite, and a clean install of the wheel followed by
   `hpclab demo --fast` on every pull request. A nightly workflow runs the full suite and the

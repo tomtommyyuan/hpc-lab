@@ -67,7 +67,7 @@ Given before the command, e.g. `hpclab --json runs --experiment <experiment>`.
 | [`read`](#hpclab-read) | Bounded, stale-safe read of one artifact (content on stdout, details on stderr). |
 | [`collect`](#hpclab-collect) | Extract metrics with a registered evaluator (idempotent; provenance-carrying). |
 | [`compare`](#hpclab-compare) | Planned-denominator comparison: mean ± std (n/expected), differences vs baseline, coverage. |
-| [`export`](#hpclab-export) | Evidence bundle (Markdown summary, LaTeX, CSV, JSON manifest) written to --out. |
+| [`export`](#hpclab-export) | Evidence bundle (Markdown summary, LaTeX, CSV, JSON manifest, optional HTML report) written to --out. |
 | [`verify`](#hpclab-verify) | Recompute a bundle from the ledger and check manuscript numbers (record consistency, not science). |
 
 **Lab**
@@ -460,7 +460,7 @@ Planned-denominator comparison: mean ± std (n/expected), differences vs baselin
 
 `hpclab export [OPTIONS] [COMPARISON]`
 
-Evidence bundle (Markdown summary, LaTeX, CSV, JSON manifest) written to --out.
+Evidence bundle (Markdown summary, LaTeX, CSV, JSON manifest, optional HTML report) written to --out.
 
 | argument | type | required | default | description |
 |---|---|---|---|---|
@@ -472,7 +472,7 @@ Evidence bundle (Markdown summary, LaTeX, CSV, JSON manifest) written to --out.
 | `--experiment` | text |  |  | Compare this experiment now and export it. |
 | `--bundle` | text |  |  | Write an existing bundle's files again (evb_...); no new bundle. |
 | `--metric`, `-m` | text |  |  | With --experiment: metrics (default: the spec's). Repeatable. |
-| `--format` | text |  |  | md,latex,csv,json (default: all). |
+| `--format` | text |  |  | md,latex,csv,json,html (default: all but html). |
 | `--purpose` | text |  |  | What the table is for, e.g. 'Table 2, NeurIPS draft'. |
 | `--overwrite` | flag |  |  | Replace files with different content. |
 

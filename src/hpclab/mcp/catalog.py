@@ -371,7 +371,9 @@ TOOLS: list[ToolSpec] = [
             "print just the value; cells with missing seeds are footnoted), long-format CSV and a JSON manifest "
             "tracing every value to evaluation → artifact digest → attempt → Slurm job → run spec → code commit "
             "→ environment. Files are resources: hpclab://evidence/<bundle_id>/table.tex, summary.md, table.csv, "
-            "manifest.json. Incomplete coverage still exports, with warnings. Give comparison_ref, or "
+            "manifest.json. Add 'html' to formats for report.html: one self-contained page (the table, every gap, "
+            "the chain behind each cell) that a PI opens in a browser without hpclab. "
+            "Incomplete coverage still exports, with warnings. Give comparison_ref, or "
             "planned_run_set_ref (+ optional metric_names) to compare and export in one call. Next: paste table.tex into "
             "the paper, later evidence_verify(bundle_ref, tex_paths) to catch stale numbers."
         ),
@@ -384,7 +386,7 @@ TOOLS: list[ToolSpec] = [
             "planned_run_set_ref": "Alternative to comparison_ref: experiment/plan/workflow id to compare and export in one step (needs metric_names).",
             "evaluation_refs": "With planned_run_set_ref: use exactly these evaluation ids.",
             "metric_names": "With planned_run_set_ref: metrics to compare, e.g. ['acc'] (default: the spec's comparison.metrics).",
-            "formats": "Subset of md, json, csv, latex (default: all).",
+            "formats": "Subset of md, json, csv, latex, html (default: md, json, csv, latex; html is by request).",
             "table_spec": 'LaTeX table layout, e.g. {"cols": ["acc"], "decimals": 1, "scale": 100, "stat": "mean_std"}.',
         },
     ),
@@ -587,4 +589,4 @@ result's text ends with 'Next:' suggestions (exact calls with the ids to use); t
 structuredContent. Resources: hpclab://experiments (all experiments, newest first — start here in a new session), \
 experiments/<id>, operations/<id>, plans/<id> (+/script), workflows/<id> (current version), runs/<id>, \
 artifacts/<id>, evaluations/<id>, comparisons/<id>, evidence/<id> (+/table.tex, /summary.md, /table.csv, \
-/manifest.json), trace/<bundle_id>:<cell_id>."""
+/manifest.json, /report.html when exported with the html format), trace/<bundle_id>:<cell_id>."""

@@ -92,7 +92,7 @@ import json
 import math
 import re
 from collections.abc import Mapping, Sequence
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
@@ -660,6 +660,60 @@ def _check_digits(digits: int) -> None:
         raise InvalidArgument(f"digits must be an integer in [0, 10], got {digits!r}")
 
 
+def _cell_parts(cell: MetricCell | None, digits: int) -> tuple[tuple[str, str], ...]:
+    """A results cell as ``(role, text)`` parts whose texts, joined by spaces, read as the cell:
+    ``mean``, ``pm`` (the ± sign), ``std`` and ``n`` (``(included/expected)``); a cell without
+    values is ``—`` and its counts; a metric the group does not report is the one part ``none``.
+
+    One owner for both human-readable tables: the Markdown joins the texts, the HTML styles the
+    parts apart, so the two cannot show different numbers.
+    """
+    if cell is None:
+        return (("none", "not reported"),)
+    counts = ("n", f"({cell.n}/{cell.expected_n})")
+    if cell.n == 0:
+        return (("mean", DASH), counts)
+    return (("mean", _fmt(cell.mean, digits)), ("pm", "±"), ("std", _fmt(cell.std, digits)), counts)
+
+
+class Span(NamedTuple):
+    """A run of inline text shared by the Markdown and HTML renderers: ``data`` comes from the
+    bundle (untrusted, each renderer escapes it its own way); ``lit`` and ``strong`` are written
+    by this module, ``strong`` being an emphasised label."""
+
+    kind: Literal["data", "lit", "strong"]
+    text: str
+
+
+_SPAN_RE = re.compile(r"(\*\*.+?\*\*|\{\})")
+
+
+def _spans(template: str, *args: str | Span) -> tuple[Span, ...]:
+    """One line as spans: ``**label**`` is emphasised, each ``{}`` takes the next argument (a
+    string is bundle text), the rest is literal. Templates are constants of this module: bundle
+    text only ever enters through ``args``."""
+    remaining = iter(args)
+    out: list[Span] = []
+    for part in _SPAN_RE.split(template):
+        if part == "{}":
+            arg = next(remaining)
+            out.append(arg if isinstance(arg, Span) else Span("data", arg))
+        elif part.startswith("**"):
+            out.append(Span("strong", part[2:-2]))
+        elif part:
+            out.append(Span("lit", part))
+    return tuple(out)
+
+
+class Disclosure(NamedTuple):
+    """One line of the integrity section. ``flagged`` marks a disclosure that changes how a
+    number should be read (the HTML report highlights it); ``children`` are its sub-items."""
+
+    spans: tuple[Span, ...]
+    flagged: bool = False
+    children: tuple[Disclosure, ...] = ()
+
+
 # ---------------------------------------------------------------------------
 # Markdown
 # ---------------------------------------------------------------------------
@@ -670,6 +724,13 @@ _MD_SPECIAL = re.compile(r"([\\`*_\[\]<>|])")
 def _md(text: str) -> str:
     """Escape inline Markdown (safe inside table cells); newlines become spaces."""
     return _MD_SPECIAL.sub(r"\\\1", " ".join(str(text).split()))
+
+
+def _md_spans(spans: Sequence[Span]) -> str:
+    return "".join(
+        f"**{_md(s.text)}**" if s.kind == "strong" else s.text if s.kind == "lit" else _md(s.text)
+        for s in spans
+    )
 
 
 def _md_code(text: str | None) -> str:
@@ -775,12 +836,15 @@ def _md_coverage_banner(b: EvidenceBundle) -> str:
     return line
 
 
+RESULTS_INTRO = (
+    "Each cell is mean ± sample standard deviation over seeds, followed by "
+    "(included/expected runs). ↑ higher is better, ↓ lower is better; "
+    f"{DASH} means undefined (a standard deviation needs at least 2 seeds)."
+)
+
+
 def _md_results(b: EvidenceBundle, metrics: list[str], digits: int) -> str:
-    intro = (
-        "## Results\n\nEach cell is mean ± sample standard deviation over seeds, followed by "
-        "(included/expected runs). ↑ higher is better, ↓ lower is better; "
-        f"{DASH} means undefined (a standard deviation needs at least 2 seeds)."
-    )
+    intro = "## Results\n\n" + RESULTS_INTRO
     if not b.groups or not metrics:
         return intro + "\n\nNo results: the bundle has no groups or no metrics."
     header = ["Group", *(_md_metric_header(b, m) for m in metrics)]
@@ -789,24 +853,20 @@ def _md_results(b: EvidenceBundle, metrics: list[str], digits: int) -> str:
 
 
 def _md_cell(cell: MetricCell | None, digits: int) -> str:
-    if cell is None:
-        return "not reported"
-    counts = f"({cell.n}/{cell.expected_n})"
-    if cell.n == 0:
-        return f"{DASH} {counts}"
-    return f"{_fmt(cell.mean, digits)} ± {_fmt(cell.std, digits)} {counts}"
+    return " ".join(text for _, text in _cell_parts(cell, digits))
+
+
+def _gaps_intro(cov: CoverageInfo) -> str:
+    return (
+        f"Planned runs: {cov.planned_runs}; included {cov.included}, missing {cov.missing}, "
+        f"failed {cov.failed}, excluded {cov.excluded}. Nothing is dropped from a denominator silently: "
+        "every expected seed is counted as included, missing, failed or excluded."
+    )
 
 
 def _md_gaps(b: EvidenceBundle, metrics: list[str]) -> str:
     cov = b.coverage
-    lines = [
-        "## Missing, failed and excluded runs",
-        "",
-        f"Planned runs: {cov.planned_runs}; included {cov.included}, missing {cov.missing}, "
-        f"failed {cov.failed}, excluded {cov.excluded}. Nothing is dropped from a denominator silently: "
-        "every expected seed is counted as included, missing, failed or excluded.",
-        "",
-    ]
+    lines = ["## Missing, failed and excluded runs", "", _gaps_intro(cov), ""]
     rows = []
     for g in b.groups:
         for m in metrics:
@@ -839,8 +899,12 @@ def _md_gaps(b: EvidenceBundle, metrics: list[str]) -> str:
     return "\n".join(lines)
 
 
+def _sorted_seeds(seeds: Sequence[Seed]) -> list[str]:
+    return sorted((str(s) for s in seeds), key=_seed_order)
+
+
 def _seed_list(seeds: Sequence[Seed]) -> str:
-    return ", ".join(sorted((str(s) for s in seeds), key=_seed_order))
+    return ", ".join(_sorted_seeds(seeds))
 
 
 def _md_per_seed(b: EvidenceBundle, metrics: list[str], digits: int) -> str:
@@ -897,15 +961,18 @@ def _interval(lo: float | None, hi: float | None, digits: int) -> str:
     return f"[{_fmt(lo, digits)}, {_fmt(hi, digits)}]"
 
 
-def _md_differences(b: EvidenceBundle, digits: int) -> str:
-    level = _pct(b.ci_level)
-    intro = (
-        "## Differences vs baseline (descriptive)\n\n"
+def _differences_intro(b: EvidenceBundle) -> str:
+    return (
         "Group − baseline, in the metric's units; read the sign together with the metric's direction. "
         "Paired rows use only seeds present in both groups; unpaired rows compare means (Welch). "
-        f"The {level} interval describes the uncertainty of the estimate. These are descriptive "
+        f"The {_pct(b.ci_level)} interval describes the uncertainty of the estimate. These are descriptive "
         "summaries, not hypothesis tests, and they do not by themselves establish that one method is better."
     )
+
+
+def _md_differences(b: EvidenceBundle, digits: int) -> str:
+    level = _pct(b.ci_level)
+    intro = "## Differences vs baseline (descriptive)\n\n" + _differences_intro(b)
     if not b.differences:
         return intro + "\n\nNo differences were computed for this bundle."
     rows = []
@@ -928,6 +995,11 @@ def _md_differences(b: EvidenceBundle, digits: int) -> str:
     return intro + "\n\n" + _md_table(header, rows)
 
 
+INCOMPARABLE_WARNING = (
+    "the comparison contract flagged the following; numbers affected by them should not be compared directly."
+)
+
+
 def _md_incomparable(b: EvidenceBundle) -> str:
     if not b.incomparable:
         return "## Incomparable results\n\nNone flagged by the comparison contract checks."
@@ -935,11 +1007,7 @@ def _md_incomparable(b: EvidenceBundle) -> str:
     for item in b.incomparable:
         details = _details_text(item.details)
         items.append(f"- **{_md(item.reason)}**" + (f": {_md(details)}" if details else ""))
-    return (
-        "## Incomparable results\n\n"
-        "**Warning:** the comparison contract flagged the following; numbers affected by them should "
-        "not be compared directly.\n\n" + "\n".join(items)
-    )
+    return f"## Incomparable results\n\n**Warning:** {INCOMPARABLE_WARNING}\n\n" + "\n".join(items)
 
 
 def _seed_text(seed: Seed | None) -> str:
@@ -956,23 +1024,30 @@ def _heterogeneity_text(h: Heterogeneity) -> str:
     return text
 
 
-def _md_integrity(info: IntegrityInfo) -> str:
-    lines = [
-        "## Integrity",
-        "",
-        "Disclosures that affect how the numbers should be read. hpclab records them; it does not judge them.",
-        "",
-    ]
+INTEGRITY_INTRO = (
+    "Disclosures that affect how the numbers should be read. hpclab records them; it does not judge them."
+)
+
+
+def _integrity_disclosures(info: IntegrityInfo) -> list[Disclosure]:
+    """The integrity section line by line (Markdown and HTML print the same lines)."""
+    none = Span("lit", "none")
     post = "; ".join(f"{p.group_label} seed {_seed_text(p.seed)}" for p in info.post_hoc)
-    lines.append(f"- **Seeds added after results existed (post hoc):** {_md(post) if post else 'none'}.")
     late = "; ".join(f"{e.group_label} seed {_seed_text(e.seed)} ({e.reason})" for e in info.late_exclusions)
-    lines.append(f"- **Exclusions decided after the result was observed:** {_md(late) if late else 'none'}.")
+    out = [
+        Disclosure(_spans("**Seeds added after results existed (post hoc):** {}.", post or none), bool(post)),
+        Disclosure(
+            _spans("**Exclusions decided after the result was observed:** {}.", late or none), bool(late)
+        ),
+    ]
     rule = info.attempt_selection or "unspecified"
     if info.pinned:
-        lines.append(
-            "- **Evaluations pinned by the caller (evaluation\\_refs):** the reported values come from "
-            f"evaluations chosen by hand, not by the contract's attempt selection ({_md(rule)})."
+        pinned = _spans(
+            "**Evaluations pinned by the caller (evaluation_refs):** the reported values come from "
+            "evaluations chosen by hand, not by the contract's attempt selection ({}).",
+            rule,
         )
+        out.append(Disclosure(pinned, flagged=True))
     if info.multiple_valid_attempts:
         multi = "; ".join(
             f"{m.group_label} seed {_seed_text(m.seed)} ({m.valid_attempts} valid attempts"
@@ -980,40 +1055,59 @@ def _md_integrity(info: IntegrityInfo) -> str:
             for m in info.multiple_valid_attempts
         )
         how = "the pinned evaluation picks one" if info.pinned else f"rule {rule} picks one"
-        lines.append(f"- **Runs with several valid attempts** ({_md(how)}): {_md(multi)}.")
+        # several valid attempts are routine; reporting another attempt than the rule's pick is not
+        overridden = info.pinned and any(m.overrides_rule for m in info.multiple_valid_attempts)
+        out.append(
+            Disclosure(_spans("**Runs with several valid attempts** ({}): {}.", how, multi), overridden)
+        )
     elif info.pinned:
-        lines.append("- **Attempt selection:** pinned evaluations; no run had more than one valid attempt.")
+        text = "**Attempt selection:** pinned evaluations; no run had more than one valid attempt."
+        out.append(Disclosure(_spans(text)))
     else:
-        lines.append(f"- **Attempt selection:** {_md(rule)}; no run had more than one valid attempt.")
+        text = "**Attempt selection:** {}; no run had more than one valid attempt."
+        out.append(Disclosure(_spans(text, rule)))
     if info.heterogeneity:
-        lines.append("- **Recorded environment of the included runs:**")
-        lines += [
-            f"  - {'**mixed** ' if h.mixed else ''}{_md(_heterogeneity_text(h))}" for h in info.heterogeneity
-        ]
-    lines += [f"- {_md(n)}" for n in info.notes]
+        dims = tuple(
+            Disclosure(_spans("**mixed** {}" if h.mixed else "{}", _heterogeneity_text(h)), h.mixed)
+            for h in info.heterogeneity
+        )
+        mixed = any(h.mixed for h in info.heterogeneity)
+        out.append(Disclosure(_spans("**Recorded environment of the included runs:**"), mixed, dims))
+    out += [Disclosure(_spans("{}", n)) for n in info.notes]
+    return out
+
+
+def _md_integrity(info: IntegrityInfo) -> str:
+    lines = ["## Integrity", "", INTEGRITY_INTRO, ""]
+    for d in _integrity_disclosures(info):
+        lines.append(f"- {_md_spans(d.spans)}")
+        lines += [f"  - {_md_spans(c.spans)}" for c in d.children]
     return "\n".join(lines)
 
 
-def _md_definitions(b: EvidenceBundle) -> str:
+def _definitions(b: EvidenceBundle) -> list[tuple[Span, ...]]:
+    """What each statistic of the report means, one line each (Markdown and HTML)."""
     level = _pct(b.ci_level)
     q = f"{(1 + b.ci_level) / 2:g}"
     lines = [
-        "## Definitions",
-        "",
-        "- **n / expected:** seeds with an included value / seeds planned for the group.",
-        "- **Mean:** arithmetic mean of the included per-seed values.",
-        "- **Std:** sample standard deviation with denominator n − 1; undefined (—) for n < 2, "
+        "**n / expected:** seeds with an included value / seeds planned for the group.",
+        "**Mean:** arithmetic mean of the included per-seed values.",
+        "**Std:** sample standard deviation with denominator n − 1; undefined (—) for n < 2, "
         "never reported as 0.",
-        "- **SEM:** Std / √n.",
-        f"- **{level} CI:** mean ± t(q={q}, df=n − 1) × SEM (two-sided Student-t interval).",
-        "- **Paired difference:** d_s = group_s − baseline_s for each seed s present in both groups; "
+        "**SEM:** Std / √n.",
+        f"**{level} CI:** mean ± t(q={q}, df=n − 1) × SEM (two-sided Student-t interval).",
+        "**Paired difference:** d_s = group_s − baseline_s for each seed s present in both groups; "
         "summarized like a group (n = number of pairs). Seeds present in only one group are not paired.",
-        "- **Unpaired difference:** mean(group) − mean(baseline); SE = √(s²_g/n_g + s²_b/n_b); "
+        "**Unpaired difference:** mean(group) − mean(baseline); SE = √(s²_g/n_g + s²_b/n_b); "
         f"Welch–Satterthwaite df; {level} t interval.",
-        "- **Missing:** planned but no result. **Failed:** the run failed or its value was unusable "
+        "**Missing:** planned but no result. **Failed:** the run failed or its value was unusable "
         "(e.g. non-finite). **Excluded:** removed explicitly, with the stated reason.",
     ]
-    return "\n".join(lines)
+    return [_spans(line) for line in lines]
+
+
+def _md_definitions(b: EvidenceBundle) -> str:
+    return "\n".join(["## Definitions", "", *(f"- {_md_spans(line)}" for line in _definitions(b))])
 
 
 def _md_provenance(b: EvidenceBundle, metrics: list[str], limit: int) -> str:

@@ -171,6 +171,34 @@ HPCLAB_HOME=/path/to/hpclab-backup-20260928T095957Z hpclab controller stop
 The exported `manifest.json` and `table.csv` also carry the full chain per value, readable without
 hpclab.
 
+## The evidence report in a browser: `report.html`
+
+You do not need hpclab to read a bundle. Ask whoever ran the experiment to export it with the
+`html` format (or ask the agent for "the evidence bundle with the HTML report"):
+
+```bash
+hpclab export <comparison> --out evidence --format md,latex,csv,json,html
+```
+
+`evidence/report.html` is a single file. It opens in any browser, offline: it loads nothing and
+runs no script, so it can be mailed or attached to a review, and it prints. Read it top down:
+
+1. **Coverage**, right under the title: "Coverage: complete", or in amber "Coverage: NOT
+   complete" with the number of missing, failed and excluded runs. Warnings about incomparable
+   results and integrity disclosures (seeds added after results existed, exclusions decided after
+   seeing the result) follow it, before any number.
+2. **Results.** `0.9190 ± 0.0028 (2/3)` is mean ± sample std over the 2 included of 3 planned
+   seeds; a count below the plan is amber. A cell links to its provenance.
+3. **Missing, failed and excluded runs** lists every gap, with the reason where one was recorded.
+4. **Provenance** has one record per planned seed of each cell: its value, then evaluation →
+   artifact digest → attempt → Slurm job → run spec → code → environment. A link of the chain
+   that was not recorded says "not recorded".
+
+The page shows the numbers of `summary.md` and `table.tex` in the same bundle. It is a reading
+copy of the record, not a check: `hpclab paper check` (above) is what compares a manuscript with
+the ledger. The report is not part of a default export. Ask for it when the bundle is made:
+exporting the same comparison again creates a new bundle, with new ids in its `table.tex`.
+
 ## Grids of experiments, done right
 
 What the tooling enforces so that a lab's results hold up:

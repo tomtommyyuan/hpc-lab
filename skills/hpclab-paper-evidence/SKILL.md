@@ -48,6 +48,12 @@ part of the story — mention it).
 * A dagger footnote marks cells with n < expected and names the missing seeds and why.
 * Nothing is bolded unless the comparison contract declares a bold rule; no significance stars.
 * Paste `table.tex` unchanged. Never hand-edit a tagged number.
+* When someone will read the results without hpclab (a PI, a co-author, a reviewer), export with
+  `formats=["md", "latex", "csv", "json", "html"]`. `report.html` (resource
+  `hpclab://evidence/{bundle_id}/report.html`; CLI: `hpclab export <comparison> --out <dir> --format
+  md,latex,csv,json,html`) is one self-contained page: the table, every missing, failed and excluded
+  seed, the integrity disclosures and the chain behind each cell. `html` is not in the default
+  formats. Ask for it in the first export: a second export is a new bundle with new `\hpcval` ids.
 
 ## 4. Write the results paragraph
 
