@@ -57,6 +57,7 @@ import secrets
 import signal
 import socket
 import socketserver
+import sqlite3
 import stat
 import threading
 import time
@@ -83,6 +84,7 @@ from hpclab.domain.ids import new_id
 from hpclab.services.context import ServiceContext
 from hpclab.services.outbox import Handler, HandlerResult, OutboxItem, OutboxRunner
 from hpclab.services.periodic import PeriodicScheduler, PeriodicTask
+from hpclab.storage.db import sqlite_problem
 
 log = logging.getLogger("hpclab.controller")
 
@@ -614,6 +616,9 @@ class Controller:
             paths.home,
             self.sock_path,
         )
+        sqlite_note = sqlite_problem()
+        if sqlite_note:
+            log.warning("%s", sqlite_note)
 
         ctx = self.context_factory(paths) if self.context_factory else ServiceContext.create(paths)
         self._ctx = ctx
@@ -1071,6 +1076,7 @@ class Controller:
             "socket": str(self.sock_path),
             "log": str(self.paths.log),
             "db": str(self.paths.db),
+            "sqlite": {"version": sqlite3.sqlite_version, "problem": sqlite_problem()},
             "app": {
                 "class": type(app).__qualname__ if app is not None else None,
                 "fallback": isinstance(app, MinimalApp),
@@ -1544,6 +1550,9 @@ def _attention(status: dict[str, Any]) -> list[str]:
             f"service layer not loaded ({app.get('load_error') or 'unknown error'}); only controller.* "
             f"methods work — fix it and restart the controller (log: {status.get('log')})"
         )
+    sqlite_note = (status.get("sqlite") or {}).get("problem")
+    if sqlite_note:
+        notes.append(str(sqlite_note))  # before the hung-work notes: it is a likely cause of them
     workers = status.get("workers") or {}
     if workers.get("alive", 0) < workers.get("expected", 0):
         notes.append(

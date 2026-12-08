@@ -30,6 +30,27 @@ from hpclab.domain.ids import new_id
 MIGRATIONS: list[str] = ["schema.sql", "schema_002_v1_extras.sql"]
 Row = dict[str, Any]
 
+# SQLite 3.51.0 added a check for POSIX locks broken by close(). In 3.51.0 and 3.51.1 that check
+# can deadlock when several threads open and close connections to one database, which is what
+# the controller's request, worker and scheduler threads do. SQLite 3.51.2 fixed it ("an obscure
+# deadlock in the new broken-posix-lock detection logic").
+_SQLITE_DEADLOCK_FROM = (3, 51, 0)
+_SQLITE_DEADLOCK_FIXED = (3, 51, 2)
+
+
+def sqlite_problem(version_info: tuple[int, ...] | None = None) -> str | None:
+    """A known defect of the SQLite library that affects the ledger, in words for a human, or
+    None. Default: the library this Python links (read on each call, not at import)."""
+    info = tuple(version_info) if version_info is not None else tuple(sqlite3.sqlite_version_info)
+    if _SQLITE_DEADLOCK_FROM <= info < _SQLITE_DEADLOCK_FIXED:
+        return (
+            f"SQLite {'.'.join(str(n) for n in info)}, which this Python links, has a deadlock in its "
+            "lock check that can stall the controller (requests then time out); SQLite "
+            f"{'.'.join(str(n) for n in _SQLITE_DEADLOCK_FIXED)} fixed it. Run hpclab with a Python that links "
+            "another SQLite version: python -c 'import sqlite3; print(sqlite3.sqlite_version)' shows it"
+        )
+    return None
+
 
 def _dict_factory(cursor: sqlite3.Cursor, row: tuple[Any, ...]) -> Row:
     return {col[0]: row[i] for i, col in enumerate(cursor.description)}

@@ -85,7 +85,11 @@ scratch: WAL needs one host's shared memory). A controller refuses to start, and
 refuses to spawn one, when `HPCLAB_HOME` is on a network file system (NFS, SMB, AFS, Lustre,
 GPFS, ...); `HPCLAB_ALLOW_NETWORK_HOME=1` overrides that for a home only one machine ever uses.
 The pidfile records the host, boot session and process start time, and `hpclab controller
-stop` never signals a pid that another machine recorded or that has been reused. Main tables:
+stop` never signals a pid that another machine recorded or that has been reused.
+
+SQLite 3.51.0 and 3.51.1 can deadlock in a lock check that 3.51.2 fixed, and the controller
+stalls with them: requests time out. The controller logs a warning at start when its Python
+links one of these versions, and `hpclab status` lists it under attention. Main tables:
 
 `clusters` · `experiments` · `plans` · `runs` · `execution_plans` · `attempts` ·
 `attempt_segments` · `operations` · `outbox` · `idempotency` · `events` ·
