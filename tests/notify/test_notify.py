@@ -3,6 +3,7 @@ payload hygiene, channels (command with JSON on stdin, log, ntfy/slack over HTTP
 
 from __future__ import annotations
 
+import email.header
 import json
 import sys
 import threading
@@ -318,6 +319,61 @@ def test_ntfy_and_slack_webhook_posts(nenv: NEnv, http_sink: str) -> None:
     assert slack == {"text": "*submission uncertain*\nreconciling"}
     assert {r["state"] for r in nenv.rows()} == {"sent"}
     assert all("SECRET" not in r["channel"] for r in nenv.rows())
+
+
+def test_slack_text_escapes_its_three_control_characters(nenv: NEnv, http_sink: str) -> None:
+    """Slack reads ``<...>`` as a link or a mention and ``&`` as the start of an entity. hpclab's
+    own markers for what it removed (``<path>``, ``<url>``, ``<redacted>``) were sent as they are,
+    so Slack dropped them or broke the line around them."""
+    nenv.channels(NotifyChannel(kind="slack_webhook", target=f"{http_sink}/services/T0/B0/SECRET"))
+    nenv.emit(
+        "attempt.uncertain",
+        "att_1",
+        "run a&b: loss > 3 in /scratch/alice/run",
+        "see https://example.org/x and token=abc",
+    )
+    nenv.drain()
+    (seen,) = _Sink.seen
+    assert json.loads(seen["body"]) == {
+        "text": "*run a&amp;b: loss &gt; 3 in &lt;path&gt;*\nsee &lt;url&gt; and token=&lt;redacted&gt;"
+    }
+
+
+def _decoded(header: str) -> str:
+    return str(email.header.make_header(email.header.decode_header(header)))
+
+
+def test_ntfy_title_keeps_characters_outside_ascii(nenv: NEnv, http_sink: str) -> None:
+    """An HTTP header is latin-1, so the title went out with ``?`` for every other character,
+    including the ``…`` hpclab itself puts at the end of a shortened title. ntfy decodes RFC 2047
+    words, each at most 75 characters long."""
+    nenv.channels(NotifyChannel(kind="ntfy", target=f"{http_sink}/topic-SECRET"))
+    nenv.emit("attempt.uncertain", "att_1", "résumé run 日本語 " + "x " * 80, "b")
+    nenv.drain()
+    (seen,) = _Sink.seen
+    raw = seen["headers"]["Title"]
+    words = raw.split(" ")
+    assert raw.isascii() and len(words) > 1
+    assert all(w.startswith("=?UTF-8?B?") and w.endswith("?=") and len(w) <= 75 for w in words), words
+    title = _decoded(raw)
+    assert title.startswith("résumé run 日本語 x x") and title.endswith("…") and len(title) == 120
+    assert "?" not in title and "\ufffd" not in title
+
+
+def test_ntfy_title_in_plain_ascii_is_sent_as_it_is(nenv: NEnv, http_sink: str) -> None:
+    nenv.channels(NotifyChannel(kind="ntfy", target=f"{http_sink}/topic-SECRET"))
+    nenv.emit("attempt.uncertain", "att_1", "run 7 = done? yes", "b")
+    nenv.drain()
+    assert _Sink.seen[0]["headers"]["Title"] == "run 7 = done? yes"
+
+
+def test_ntfy_title_that_looks_encoded_arrives_as_written(nenv: NEnv, http_sink: str) -> None:
+    """The server decodes anything shaped like an RFC 2047 word, so such a title is encoded too."""
+    nenv.channels(NotifyChannel(kind="ntfy", target=f"{http_sink}/topic-SECRET"))
+    nenv.emit("attempt.uncertain", "att_1", "run =?UTF-8?Q?x?= done", "b")
+    nenv.drain()
+    raw = _Sink.seen[0]["headers"]["Title"]
+    assert raw.startswith("=?UTF-8?B?") and _decoded(raw) == "run =?UTF-8?Q?x?= done"
 
 
 def test_http_error_is_retried_and_never_shows_the_url(nenv: NEnv, http_sink: str) -> None:

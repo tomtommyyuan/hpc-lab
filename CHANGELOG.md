@@ -45,6 +45,11 @@ compatibility).
   pass, and an injected node failure, preemption or OOM also strikes a job whose script ends
   before the fault's delay. Four tests failed on a fast Linux machine because of these. One
   usage test failed between 00:00 and 01:00 UTC and is anchored on the day boundary now.
+- **Slack and ntfy notifications that lost text.** A Slack message carried hpclab's own
+  markers for what it removed (`<path>`, `<url>`, `<redacted>`) as they were, and Slack reads
+  `<...>` as a link; `&`, `<` and `>` are sent as entities now. An ntfy title outside ASCII,
+  including the `…` that ends a shortened title, arrived with `?` in place of each such
+  character; it is sent as RFC 2047 words, which ntfy decodes.
 - **Test files missing from the repository.** Ignore rules meant for local state (`*.log`,
   `evidence/`) had kept 32 log fixtures and the 106 tests under `tests/evidence/` out of git, so
   a clean checkout failed 63 diagnosis tests. The files are tracked now, and a test fails if
