@@ -1,10 +1,12 @@
 """The test counts quoted in the docs match the suite.
 
-README, CHANGELOG, CONTRIBUTING and docs/guarantees.md quote how many tests there are (in
-total, marked ``sim``, marked ``slow``, the fast subset). Those numbers drifted by hundreds once;
-this collects the suite (collection only, no test runs) and requires every quoted count to be
-within 5% of the real one, so a doc edit is due long before a claim becomes misleading.
+README, CONTRIBUTING and docs/guarantees.md quote how many tests there are (in total, marked
+``sim``, marked ``slow``, the fast subset). Those numbers drifted by hundreds once; this
+collects the suite (collection only, no test runs) and requires every quoted count to be within
+5% of the real one, so a doc edit is due long before a claim becomes misleading.
 Recount with ``uv run pytest --co | tail -1`` (add ``-m "not slow"`` etc. for a subset).
+
+A release entry in CHANGELOG.md is not checked: it says how many tests that release had.
 """
 
 from __future__ import annotations
@@ -40,13 +42,11 @@ def _n(text: str) -> int:
 # (file, regex capturing a count, marker expression the count is about)
 CLAIMS: list[tuple[str, str, str | None]] = [
     ("README.md", r"and (?:about )?([\d,]+) tests\.", None),
-    ("CHANGELOG.md", r"Slurm output and (?:about )?([\d,]+) tests", None),
-    ("CHANGELOG.md", r"Slurm output and [\d,]+ tests \(([\d,]+) without the slow ones\)", "not slow"),
     ("CONTRIBUTING.md", r"(?m)^(?:About )?([\d,]+) tests\b", None),
     ("CONTRIBUTING.md", r"The fast suite \((?:about )?([\d,]+) tests\)", "not sim and not slow"),
     ("CONTRIBUTING.md", r"through the simulator \(([\d,]+)\)", "sim"),
     ("CONTRIBUTING.md", r"Everything except the slow simulator tests \(([\d,]+) tests\)", "not slow"),
-    ("docs/guarantees.md", r"([\d,]+) tests at 0\.1\.0", None),
+    ("docs/guarantees.md", r"([\d,]+) tests \(`uv run pytest --co", None),
     ("docs/guarantees.md", r"([\d,]+) are marked `sim`", "sim"),
     ("docs/guarantees.md", r"([\d,]+) of which are also `slow`", "sim and slow"),
     ("docs/guarantees.md", r"\(`-m \"not sim and not slow\"`,\s+([\d,]+) tests\)", "not sim and not slow"),

@@ -27,7 +27,7 @@ It targets the failure modes that eat research weeks on shared university cluste
 | PIs can't see where the lab's GPU-hours went | `usage_report` by user / partition / state with waste by cause, honest about Slurm's `PrivateData` visibility. |
 
 > **Status: 0.1.0 alpha.** Tested with a process-level Slurm simulator, recorded real Slurm output
-> and 3,863 tests. Stanford HAI is the first real site profile; no measurements from a real
+> and 4,049 tests. Stanford HAI is the first real site profile; no measurements from a real
 > cluster are published yet. Read [what is and is not guaranteed](docs/guarantees.md).
 
 ## Quick start (no cluster needed)

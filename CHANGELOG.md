@@ -74,6 +74,9 @@ compatibility).
   progress of the running job, which for a short job is its first reading. A one-minute job
   that stopped at 63% was called "about 3% done" and offered 35 minutes. The progress is read
   again when the attempt ends, and the projection starts from where the run stopped.
+- **Test counts in the docs.** README, CONTRIBUTING and the guarantees page said 3,861 tests;
+  the suite has 4,049. The check behind these numbers no longer reads the 0.1.0 entry below,
+  which says how many tests that release had.
 
 ## 0.1.0 - 2026-09-28
 
