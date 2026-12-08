@@ -39,7 +39,8 @@ ssh_options: []
 # For PI usage reports (`usage` views): Unix users of your lab on this cluster.
 lab_users: []
 
-# Notifications when runs finish/fail, e.g.
+# Notifications when runs end or hpclab needs you (an expired login, an unknown submission), e.g.
 #   - {kind: ntfy, target: "https://ntfy.sh/<your-private-topic>"}
-#   - {kind: desktop}
+#   - {kind: desktop, events: ["run.failed", "workflow.*"]}   # events: names or prefixes; default all
+# Then: hpclab cluster add hai && hpclab notify test
 notify: []
