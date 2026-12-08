@@ -2417,6 +2417,26 @@ def _needs_diagnosis(state: SchedulerState, app: AppState) -> bool:
     )
 
 
+def _progress_at_stop(
+    ctx: ServiceContext, attempt: Mapping[str, Any], final: Mapping[str, Any]
+) -> Progress | None:
+    """Progress from the metrics tail of an attempt that has stopped: one bounded read.
+
+    The cached ``progress_json`` is refreshed at most every ``LIVE_VIEW_TTL_S`` while the job
+    runs, so for a short job it is the first reading after the start. A diagnosis that mixes it
+    with the final elapsed time projects a walltime many times too long. ``final`` carries the
+    elapsed time and limit the diagnosis will use. None when the metrics cannot be read: the
+    cached reading then stands.
+    """
+    ended = {**attempt, **{k: final[k] for k in ("elapsed_s", "time_limit_s") if final.get(k) is not None}}
+    try:
+        views = compute_live_views(ctx, ended, with_health=False, timeout=BACKGROUND_READ_TIMEOUT_S)
+    except HpcLabError as exc:
+        log.debug("final progress of %s not read: %s", attempt["attempt_id"], exc.message)
+        return None
+    return views.progress
+
+
 def finalize_attempt(ctx: ServiceContext, item: OutboxItem) -> HandlerResult | None:
     """Outbox ``observe.finalize`` {attempt_id}: the terminal bookkeeping of one attempt.
 
@@ -2484,6 +2504,7 @@ def finalize_attempt(ctx: ServiceContext, item: OutboxItem) -> HandlerResult | N
     )
     exit_code = acct.exit_code if acct is not None and acct.exit_code is not None else a["exit_code"]
     diagnosis: Diagnosis | None = None
+    final_progress: Progress | None = None
     owner_job: str | None = None
     stdout_tail = stderr_tail = ""
     if _needs_diagnosis(final_state, app) or exit_code == EXIT_DUPLICATE_JOB:
@@ -2502,6 +2523,9 @@ def finalize_attempt(ctx: ServiceContext, item: OutboxItem) -> HandlerResult | N
                 if getattr(acct, key) is not None:
                     overrides[key] = getattr(acct, key)
             overrides["raw_state"] = acct.raw_state
+        final_progress = _progress_at_stop(ctx, a, overrides)
+        if final_progress is not None and final_progress.fraction is not None:
+            overrides["progress_fraction"] = min(1.0, max(0.0, final_progress.fraction))
         diagnosis = diagnose(attempt_facts(ctx.db, ctx, a, overrides=overrides), stdout_tail, stderr_tail)
 
     # 4. one transaction: apply accounting, record, settle, follow-ups
@@ -2545,6 +2569,8 @@ def finalize_attempt(ctx: ServiceContext, item: OutboxItem) -> HandlerResult | N
             values["env_json"] = jdump({"schema": "hpclab.env/v1", "unreadable": "too_large"})
         if diagnosis is not None:
             values["diagnosis_json"] = jdump(diagnosis.model_dump(mode="json"))
+        if final_progress is not None:
+            values["progress_json"] = jdump(final_progress.model_dump(mode="json"))
         # app state and diagnosis steer what a user does next (recover, derive, fix); the
         # status.json / env.json copies are evidence only
         decided = cur["app_state"] != app.value or (

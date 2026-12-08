@@ -3,6 +3,7 @@ follow-ups and notifications - with the other wave-3 modules stubbed by name."""
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
@@ -27,6 +28,8 @@ from hpclab.services.observe import (
     finalize_attempt,
 )
 from hpclab.services.outbox import OutboxItem
+from hpclab.services.progress import estimate_progress
+from hpclab.storage.db import jdump
 
 
 def terminal(env: Env, state: str = "COMPLETED", **seed_kw: Any) -> tuple[str, str]:
@@ -204,6 +207,75 @@ def test_failure_is_diagnosed_from_bounded_log_tails(env: Env, monkeypatch: pyte
     assert [c["event_type"] for c in emit.calls] == ["run.failed"]
     assert "cuda_oom" in emit.calls[0]["body"]
     assert env.run(run_id)["status"] == "failed"
+
+
+def test_timeout_is_projected_from_where_the_run_stopped(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The cached progress of a running attempt is refreshed at most every LIVE_VIEW_TTL_S, so a
+    short job is read once, right after it starts. A job read at step 10 of 300 that hit its
+    one-minute limit at step 190 needs about two minutes. Extrapolating the first reading over
+    the whole minute asks for 35."""
+    stub_budget_and_notify(monkeypatch)
+    _, aid = terminal(env, state="TIMEOUT")
+    d = env.attempt(aid)["remote_dir"]
+    status(env, aid, state="running")
+    end = env.clock.now().timestamp()
+
+    def record(step: int) -> str:
+        return json.dumps({"step": step, "total_steps": 300, "time": end - 60 + step * 0.3}) + "\n"
+
+    first = estimate_progress([record(10)], elapsed_s=3, time_limit_s=60, now_epoch=end - 57)
+    assert first.fraction == pytest.approx(10 / 300, abs=1e-5)
+    with env.ctx.db.tx() as tx:
+        tx.update(
+            "attempts",
+            "attempt_id",
+            aid,
+            {"progress_json": jdump(first.model_dump(mode="json"))},
+            bump_version=False,
+        )
+    env.transport.put(f"{d}/outputs/metrics.jsonl", "".join(record(s) for s in range(10, 200, 10)))
+    env.transport.put(
+        f"{d}/logs/stderr.log",
+        "slurmstepd: error: *** JOB 1001 ON gpu-07 CANCELLED AT 2026-01-01T00:01:00 DUE TO TIME LIMIT ***\n",
+    )
+    acct(env, aid, state="TIMEOUT", elapsed_s=60, time_limit_s=60, alloc_gpus=1)
+
+    finalize_attempt(env.ctx, item(aid))
+
+    a = env.attempt(aid)
+    diag = json.loads(a["diagnosis_json"])
+    assert diag["primary_code"] == "timeout"
+    assert "about 63% done" in diag["items"][0]["explanation"], diag["items"][0]["explanation"]
+    assert diag["items"][0]["resource_hint"] == {"time": "00:05:00"}
+    assert json.loads(a["progress_json"])["step"] == 190  # the final reading replaces the cached one
+
+
+def test_timeout_keeps_the_cached_progress_when_the_metrics_cannot_be_read(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stub_budget_and_notify(monkeypatch)
+    _, aid = terminal(env, state="TIMEOUT")
+    status(env, aid, state="running")
+    end = env.clock.now().timestamp()
+    line = json.dumps({"step": 150, "total_steps": 300, "time": end - 30}) + "\n"
+    cached = estimate_progress([line], elapsed_s=30, time_limit_s=60, now_epoch=end - 30)
+    with env.ctx.db.tx() as tx:
+        tx.update(
+            "attempts",
+            "attempt_id",
+            aid,
+            {"progress_json": jdump(cached.model_dump(mode="json"))},
+            bump_version=False,
+        )
+    acct(env, aid, state="TIMEOUT", elapsed_s=60, time_limit_s=60, alloc_gpus=1)
+
+    finalize_attempt(env.ctx, item(aid))  # no metrics file on the cluster
+
+    a = env.attempt(aid)
+    diag = json.loads(a["diagnosis_json"])
+    assert diag["primary_code"] == "timeout"
+    assert "about 50% done" in diag["items"][0]["explanation"]
+    assert json.loads(a["progress_json"])["step"] == 150
 
 
 def test_guard_failure_status_becomes_app_state_and_diagnosis(

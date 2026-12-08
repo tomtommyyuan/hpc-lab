@@ -56,6 +56,10 @@ compatibility).
   walltime stop. It is reported as stopped on request, and the suggestion is to resume.
 - **GPU type names.** `titanx` did not match "NVIDIA GeForce GTX TITAN X", so a correct job was
   flagged as environment drift. Names are compared without spaces and punctuation.
+- **Time estimate after a timeout.** The diagnosis projected the needed walltime from the cached
+  progress of the running job, which for a short job is its first reading. A one-minute job
+  that stopped at 63% was called "about 3% done" and offered 35 minutes. The progress is read
+  again when the attempt ends, and the projection starts from where the run stopped.
 
 ## 0.1.0 - 2026-09-28
 
