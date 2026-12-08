@@ -29,6 +29,7 @@ overlay file) just before sending.
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import os
@@ -575,8 +576,19 @@ def _post(url: str | None, data: bytes, headers: dict[str, str]) -> None:
 
 
 def _header(text: str) -> str:
-    """HTTP headers are latin-1: keep them ASCII."""
-    return text.encode("ascii", "replace").decode("ascii")
+    """An HTTP header value is ASCII here, so other text goes out as RFC 2047 words, which ntfy
+    decodes. A word is at most 75 characters and holds whole characters: 45 bytes of UTF-8."""
+    if text.isascii() and "=?" not in text:
+        return text
+    chunks, size = [""], 0
+    for ch in text:
+        n = len(ch.encode("utf-8"))
+        if size + n > 45:
+            chunks.append("")
+            size = 0
+        chunks[-1] += ch
+        size += n
+    return " ".join(f"=?UTF-8?B?{base64.b64encode(c.encode('utf-8')).decode('ascii')}?=" for c in chunks)
 
 
 def _send_ntfy(target: str | None, message: dict[str, Any]) -> None:
@@ -592,8 +604,14 @@ def _send_ntfy(target: str | None, message: dict[str, Any]) -> None:
     )
 
 
+def _slack(text: str) -> str:
+    """Slack reads ``&``, ``<`` and ``>`` as control characters; everything else is literal."""
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
 def _send_slack(target: str | None, message: dict[str, Any]) -> None:
-    text = f"*{message['title']}*" + (f"\n{message['body']}" if message["body"] else "")
+    title, body = _slack(str(message["title"])), _slack(str(message["body"] or ""))
+    text = f"*{title}*" + (f"\n{body}" if body else "")
     _post(target, json.dumps({"text": text}).encode("utf-8"), {"Content-Type": "application/json"})
 
 
