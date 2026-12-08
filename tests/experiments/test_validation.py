@@ -403,6 +403,17 @@ CASES: list[Case] = [
         "wall-raw-signal", vd.check_walltime_signal, "warn", "warn", res(extra_sbatch=["--signal=B:USR1@60"])
     ),
     Case("wall-long-job", vd.check_walltime_signal, "warn", "info", res(time="10:00:00")),
+    # multi_node
+    Case("nodes-one", vd.check_multi_node, "pass"),
+    Case("nodes-two", vd.check_multi_node, "warn", "warn", res(nodes=2), contains="2 nodes"),
+    Case(
+        "nodes-two-checkpoint",
+        vd.check_multi_node,
+        "warn",
+        "warn",
+        chain(res(nodes=2), setk("resilience", {"stop_behavior": "checkpoint_and_exit", "lead_s": 300})),
+        contains="checkpoint signal",
+    ),
     # budget
     Case("budget-pass", vd.check_budget, "pass"),
     Case("budget-none", vd.check_budget, "pass", setk("budget", {}), contains="no hpclab budget"),

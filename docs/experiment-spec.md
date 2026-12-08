@@ -114,7 +114,7 @@ verify, and the wrapper records each input's existence, size and mtime at job st
 | `cpus` | 1 | `--cpus-per-task`, 1–512. |
 | `mem` | site default | `--mem`. Normalized to what sbatch accepts: `64GB`/`64gib` → `64G`, `1.5G` → `1536M`; a plain number means MB. |
 | `time` | `01:00:00` | Walltime, `HH:MM:SS` or `D-HH:MM:SS`. Rule of thumb: estimate × 1.15 + eval/checkpoint overhead. |
-| `nodes`, `ntasks_per_node` | 1, 1 | 1–64 each. v0.1 targets single-node (multi-GPU) jobs. |
+| `nodes`, `ntasks_per_node` | 1, 1 | 1–64 each. v0.1 is tested with single-node (multi-GPU) jobs; with more nodes `prepare` warns (`multi_node`). |
 | `exclude_nodes` | `[]` | e.g. a node with an active known issue. |
 | `constraint` | none | `--constraint`. |
 | `extra_sbatch` | `[]` | Allow-listed flags only: `--signal=`, `--constraint=`, `--gpu-bind=`, `--mem-per-gpu=`, `--mem-per-cpu=`, `--cpus-per-gpu=`, `--requeue`, `--no-requeue`, `--hint=`, `--mail-type=`, `--mail-user=`, `--licenses=`, `--reservation=`, `--nice=`, `--tmp=`, `--switches=`. No whitespace or shell metacharacters. Output paths, job name, comment and dependencies are owned by hpclab. Use `resilience` instead of a raw `--signal`. Flags that allocate GPUs (`--gres`, `--gpus`, `--gpus-per-node`, `--gpus-per-socket`, `--gpus-per-task`, `--exclusive`, which takes every GPU on the node) are rejected: request GPUs with `gpus`, so that the budget, the GPU-hour estimate, the limit checks and the compute guard all use the same count. |

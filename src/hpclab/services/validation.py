@@ -852,6 +852,29 @@ def check_walltime_signal(pc: PlanContext) -> Finding:
     )
 
 
+def check_multi_node(pc: PlanContext) -> Finding:
+    """A job on more than one node is accepted, but hpclab has only been run with single-node
+    jobs. Say so before the plan is submitted, with what covers the first node only."""
+    multi = [f"{role}: {res.nodes} nodes" for role, res in pc.shapes() if res.nodes > 1]
+    if not multi:
+        return finding("multi_node", "pass", "single-node jobs")
+
+    def stops_on_signal(r: PlannedRun) -> bool:
+        res = r.exec_plan.resilience if r.exec_plan is not None else pc.spec.resilience
+        return res is not None and res.stop_behavior == "checkpoint_and_exit"
+
+    limits = "the environment guard and GPU telemetry cover the first node only"
+    if any(stops_on_signal(r) for r in pc.runs if r.resources.nodes > 1):
+        limits += ", and the checkpoint signal reaches the other nodes only if your launcher forwards it"
+    return finding(
+        "multi_node",
+        "warn",
+        f"{'; '.join(multi)}. hpclab is tested with single-node jobs: {limits}",
+        remediation="use one node (several GPUs on it are fine), or try a short job first and check what "
+        "each node wrote",
+    )
+
+
 # ---------------------------------------------------------------------------
 # Storage roles
 # ---------------------------------------------------------------------------
@@ -1254,6 +1277,7 @@ STATIC_CHECKS: tuple[Callable[[PlanContext], Finding], ...] = (
     check_smoke_gate,
     check_preemptible_gate,
     check_walltime_signal,
+    check_multi_node,
     check_budget,
     check_code_snapshot,
     check_entrypoint_in_snapshot,
