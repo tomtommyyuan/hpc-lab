@@ -226,6 +226,27 @@ areas; a change that weakens one needs a design discussion first.
 * **A new diagnosis signature**: `services/diagnosis.py`, with the real log excerpt as a test
   fixture (identifiers removed).
 
+## Releasing
+
+`.github/workflows/release.yml` runs when a GitHub release is published. It builds the wheel
+and the sdist, installs the wheel into an empty environment and runs `hpclab demo --fast`,
+attaches both files to the release and publishes them to PyPI. It refuses a tag that is not
+`v<version>` for the version in `pyproject.toml`.
+
+There is no PyPI token in the repository. PyPI trusts the workflow itself (Trusted Publishing),
+which the owner of the PyPI project sets up once:
+
+1. On PyPI, under "Publishing", add a GitHub publisher for the project `hpclab`: this
+   repository's owner and name, workflow `release.yml`, environment `pypi`. For a project that
+   does not exist yet this is a "pending publisher", and the first upload creates the project.
+2. In the repository settings, create the environment `pypi`. Requiring a reviewer there makes
+   every upload wait for an approval.
+
+A release is then: set the version in `pyproject.toml`, move the "Unreleased" entries in
+`CHANGELOG.md` under that version, merge, tag the merge commit `v<version>` and publish a GitHub
+release for the tag. Running the workflow by hand, or changing it in a pull request, builds and
+checks without publishing.
+
 ## Pull requests
 
 Keep a pull request to one concern, explain the failure mode it addresses and how the tests
