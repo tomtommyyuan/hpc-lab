@@ -1373,8 +1373,9 @@ def inspect_next(data: Mapping[str, Any]) -> list[str]:
     elif phase == "terminal":
         failed = a.get("scheduler_state") != "COMPLETED" or a.get("app_state") not in ("exited_ok", "unknown")
         if failed:
-            out.append(f"hpclab logs {aid} --stderr --tail 200")
             diag = data.get("diagnosis") or {}
+            if diag.get("primary_code") != "launch_failed":  # a job that failed at launch printed nothing
+                out.append(f"hpclab logs {aid} --stderr --tail 200")
             strategies: list[str] = []
             for it in diag.get("items") or []:
                 if it.get("code") == diag.get("primary_code"):

@@ -2316,10 +2316,12 @@ def _recommend(data: RunInspectData, a: Row | None, *, held: str | None = None) 
             "unknown",
         )
         if failed:
-            hints.append(
-                "read the error: " + call("run_logs", attempt_id=aid, stream="stderr", tail_lines=200)
-            )
             diag = data.diagnosis
+            # a job that failed at launch printed nothing: there is no error to read
+            if diag is None or diag.primary_code != "launch_failed":
+                hints.append(
+                    "read the error: " + call("run_logs", attempt_id=aid, stream="stderr", tail_lines=200)
+                )
             strategies = diag.primary.suggested_strategies if diag is not None and diag.primary else []
             recoverable = [s for s in strategies if s in ("retry", "resume", "adjust_resources")]
             if recoverable:
@@ -2394,13 +2396,13 @@ def diagnose_attempt(ctx: ServiceContext, *, attempt_id: str, fetch_logs: bool =
     if not fetch_logs:
         return stored if stored is not None else diagnose(attempt_facts(ctx.db, ctx, a), "", "")
     transport = ctx.clusters.transport(a["cluster_id"])
-    stdout, stderr, problems = read_log_tails(transport, layout_for(a), timeout=_read_timeout(ctx))
-    if problems and stored is not None and stored.primary_code is not None:
+    logs = read_log_tails(transport, layout_for(a), timeout=_read_timeout(ctx))
+    if logs.notes and stored is not None and stored.primary_code is not None:
         # The logs are gone (scratch purge) or unreadable now: a re-diagnosis would only know less
         # than the stored one computed while they were fresh (e.g. cuda_oom -> unknown_failure).
         return stored
-    diag = diagnose(attempt_facts(ctx.db, ctx, a), stdout, stderr)
-    unread = [p for p in problems if not p.endswith(" missing")]  # transient: do not cache
+    diag = diagnose(attempt_facts(ctx.db, ctx, a, overrides=logs.facts()), logs.stdout, logs.stderr)
+    unread = [p for p in logs.notes if not p.endswith(" missing")]  # transient: do not cache
     if a["phase"] == AttemptPhase.TERMINAL.value and not unread:
         with ctx.db.tx(source="api") as tx:
             tx.update(

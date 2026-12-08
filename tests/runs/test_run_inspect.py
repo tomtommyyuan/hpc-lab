@@ -234,6 +234,23 @@ def test_failed_attempt_is_diagnosed_on_demand_and_cached(env: Env) -> None:
     assert diagnose_attempt(env.ctx, attempt_id=aid, fetch_logs=False).primary_code == "import_error"
 
 
+def test_attempt_that_died_at_launch_is_not_sent_to_logs_that_do_not_exist(env: Env) -> None:
+    run_id, _ = seed(
+        env,
+        phase="terminal",
+        scheduler_state="FAILED",
+        exit_code=0,
+        exit_signal=53,
+        node_list="node-07",
+        app_state="not_started",
+        elapsed_s=5,
+    )
+    data = run_inspect(env.ctx, run_id=run_id)
+    assert data.diagnosis is not None and data.diagnosis.primary_code == "launch_failed"
+    assert not any("run_logs(" in h for h in data.recommended_next)
+    assert [h for h in data.recommended_next if h.startswith("recover: run_recover(") and '"retry"' in h]
+
+
 def test_env_drift_between_attempts(env: Env) -> None:
     def env_doc(torch: str, digest: str) -> str:
         return jdump(

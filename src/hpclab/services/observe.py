@@ -87,6 +87,7 @@ from hpclab.storage.db import Row, Tx, jdump, jload
 log = logging.getLogger("hpclab.observe")
 
 __all__ = [
+    "LogTails",
     "PollResult",
     "RefreshResult",
     "apply_observation",
@@ -1915,20 +1916,48 @@ def _tail(
     return _decode_tail(rr.data, rr.offset > 0), None
 
 
+class LogTails(BaseModel):
+    """Bounded stdout/stderr tails of one attempt, and what reading them found out about the
+    files. An empty tail is not a missing log: only ``*_exists`` tell the two apart."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    stdout: str = ""
+    stderr: str = ""
+    # one note per log that could not be read ('missing' / 'unreachable: ...' / 'unavailable: ...')
+    notes: list[str] = Field(default_factory=list)
+    # True = read (it may be empty), False = no such file, None = not read or unreadable
+    stdout_exists: bool | None = None
+    stderr_exists: bool | None = None
+
+    def facts(self) -> dict[str, bool | None]:
+        """The ``AttemptFacts`` fields about the logs, as ``attempt_facts`` overrides."""
+        return {"stdout_exists": self.stdout_exists, "stderr_exists": self.stderr_exists}
+
+
+def _log_exists(problem: str | None) -> bool | None:
+    if problem is None:
+        return True
+    return False if problem == "missing" else None
+
+
 def read_log_tails(
     transport: Transport, layout: AttemptLayout, limit: int = LOG_TAIL_BYTES, *, timeout: float = 30.0
-) -> tuple[str, str, list[str]]:
+) -> LogTails:
     """Bounded stdout/stderr tails for diagnosis (the stderr tail carries the wrapper's lines).
     Notes name each log that could not be read ('missing' / 'unreachable' / 'unavailable')."""
-    notes: list[str] = []
     out, p1 = _tail(transport, layout.stdout, limit, timeout=timeout)
     if p1 is not None and p1.startswith(UNREACHABLE):
-        return "", "", [f"stdout log {p1}", "stderr log not read (the cluster did not answer)"]
+        return LogTails(notes=[f"stdout log {p1}", "stderr log not read (the cluster did not answer)"])
     err, p2 = _tail(transport, layout.stderr, limit, timeout=timeout)
-    for name, problem in (("stdout", p1), ("stderr", p2)):
-        if problem:
-            notes.append(f"{name} log {problem}")
-    return out or "", err or "", notes
+    notes = [f"{name} log {problem}" for name, problem in (("stdout", p1), ("stderr", p2)) if problem]
+    return LogTails(
+        stdout=out or "",
+        stderr=err or "",
+        notes=notes,
+        stdout_exists=_log_exists(p1),
+        stderr_exists=_log_exists(p2),
+    )
 
 
 def _stat(transport: Transport, paths: list[str], *, timeout: float = 30.0) -> dict[str, StatInfo]:
@@ -2322,7 +2351,12 @@ def _finalized(reader: Any, attempt_id: str, restart: int) -> bool:
     return row is not None
 
 
-_NODE_CLASSES = {"node_fail": "node_fail", "nfs_stale": "nfs", "gpu_hardware_error": "gpu_hw"}
+_NODE_CLASSES = {
+    "node_fail": "node_fail",
+    "launch_failed": "launch_failed",
+    "nfs_stale": "nfs",
+    "gpu_hardware_error": "gpu_hw",
+}
 _HOSTLIST_RE = re.compile(r"^(?P<prefix>[^\[\]]*)\[(?P<body>[^\]]+)\](?P<suffix>[^\[\]]*)$")
 
 
@@ -2506,18 +2540,18 @@ def finalize_attempt(ctx: ServiceContext, item: OutboxItem) -> HandlerResult | N
     diagnosis: Diagnosis | None = None
     final_progress: Progress | None = None
     owner_job: str | None = None
-    stdout_tail = stderr_tail = ""
+    logs = LogTails()  # nothing read: whether the logs exist stays unknown
     if _needs_diagnosis(final_state, app) or exit_code == EXIT_DUPLICATE_JOB:
-        stdout_tail, stderr_tail, log_notes = read_log_tails(transport, layout)
-        notes.extend(log_notes)
-        owner_job = duplicate_owner(stderr_tail, a["job_id"])
+        logs = read_log_tails(transport, layout)
+        notes.extend(logs.notes)
+        owner_job = duplicate_owner(logs.stderr, a["job_id"])
         if owner_job is not None:
             notes.append(
                 f"Slurm job {owner_job} owns this attempt; job {a['job_id']} was a duplicate submission "
                 f"(exit {exit_code}). hpclab never cancels either job automatically"
             )
     if owner_job is None and _needs_diagnosis(final_state, app):
-        overrides: dict[str, Any] = {"app_state": app, "scheduler_state": final_state.value}
+        overrides: dict[str, Any] = {"app_state": app, "scheduler_state": final_state.value, **logs.facts()}
         if acct is not None:
             for key in ("exit_code", "exit_signal", "elapsed_s", "node_list", "time_limit_s"):
                 if getattr(acct, key) is not None:
@@ -2526,7 +2560,7 @@ def finalize_attempt(ctx: ServiceContext, item: OutboxItem) -> HandlerResult | N
         final_progress = _progress_at_stop(ctx, a, overrides)
         if final_progress is not None and final_progress.fraction is not None:
             overrides["progress_fraction"] = min(1.0, max(0.0, final_progress.fraction))
-        diagnosis = diagnose(attempt_facts(ctx.db, ctx, a, overrides=overrides), stdout_tail, stderr_tail)
+        diagnosis = diagnose(attempt_facts(ctx.db, ctx, a, overrides=overrides), logs.stdout, logs.stderr)
 
     # 4. one transaction: apply accounting, record, settle, follow-ups
     with ctx.db.tx(source="worker") as tx:

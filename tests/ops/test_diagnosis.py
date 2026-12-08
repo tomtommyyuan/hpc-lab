@@ -132,7 +132,7 @@ def test_taxonomy_tables_are_consistent() -> None:
         "cuda_oom", "host_oom", "timeout", "node_fail", "preempted", "cancelled", "nan_loss", "nccl_error",
         "import_error", "cuda_driver_mismatch", "disk_quota", "file_not_found", "permission_denied", "segfault",
         "python_exception", "nfs_stale", "port_in_use", "checkpoint_corrupt", "killed_signal",
-        "success_no_outputs", "unknown_failure",
+        "success_no_outputs", "unknown_failure", "launch_failed",
     }  # fmt: skip
     assert required <= DIAGNOSIS_CODES
 
@@ -1122,3 +1122,212 @@ def test_out_of_memory_state_while_the_program_exited_ok_is_not_a_hard_failure()
 def test_out_of_memory_with_the_program_killed_stays_high() -> None:
     d = run(scheduler_state="OUT_OF_MEMORY", exit_code=0, exit_signal=125, app_state="killed")
     assert d.items[0].confidence == "high" and d.items[0].suggested_strategies[0] == "adjust_resources"
+
+
+# ---------------------------------------------------------------------------
+# A job that ended before the wrapper started (launch failure on the node)
+# ---------------------------------------------------------------------------
+
+# Seen on a real cluster (names replaced): a one-GPU job was gone 5 s after it started, Slurm said
+# FAILED 0:53, the wrapper wrote no status.json and Slurm had not even created the log files. The
+# same job passed two minutes later on another node.
+LAUNCH_FAILED: dict[str, Any] = {
+    "scheduler_state": "FAILED",
+    "exit_code": 0,
+    "exit_signal": 53,
+    "app_state": "not_started",
+    "reason": "RaisedSignal:53(Real-time signal 19)",
+    "elapsed_s": 5,
+    "time_limit_s": 600,
+    "mem_request_bytes": 4 * GIB,
+    "partition": "gpu",
+    "node_list": "node-07",
+    "result_state": "incomplete",
+    "stdout_exists": False,
+    "stderr_exists": False,
+}
+LOGS_NOT_READ = {k: v for k, v in LAUNCH_FAILED.items() if k not in ("stdout_exists", "stderr_exists")}
+LOGS_EMPTY = {**LAUNCH_FAILED, "stdout_exists": True, "stderr_exists": True}
+
+
+def test_job_that_ended_before_the_wrapper_started_is_a_launch_failure() -> None:
+    d = run(**LAUNCH_FAILED)
+    assert d.codes() == ["launch_failed"] and CODE_CATEGORY["launch_failed"] == "infrastructure"
+    item = d.items[0]
+    assert (item.title, item.confidence) == ("Job failed at launch, before the program started", "medium")
+    assert item.explanation == (
+        "The job ended 5 s after it started on node-07, before hpclab's wrapper ran: there is no status file "
+        "and no stdout or stderr. Your program did not start, so this is not a bug in it. Slurm reports signal "
+        "53 when it cannot open the job's output files: their directory was probably not reachable, or not "
+        "writable, from that node. Exclude node-07 for the next attempt."
+    )
+    assert item.evidence == [
+        "scheduler: state=FAILED exit=0:53 elapsed=00:00:05 limit=00:10:00 partition=gpu nodes=node-07 "
+        "mem_request=4.0 GiB",
+        "scheduler: reason=RaisedSignal:53(Real-time signal 19)",
+        "attempt dir: no status.json, no logs/stdout.log, no logs/stderr.log",
+    ]
+    assert item.suggested_strategies == ["retry", "resume", "contact_support"]
+    assert item.resource_hint == {"exclude_nodes": "node-07"}
+    assert resource_patch_from_hint(item.resource_hint) == {"exclude_nodes": ["node-07"]}
+    assert d.summary == (
+        "Job failed at launch, before the program started (medium confidence). The job ended 5 s after it "
+        "started on node-07, before hpclab's wrapper ran: there is no status file and no stdout or stderr."
+    )
+    assert d.last_error_line is None  # nothing was printed: no error line to group cells by
+
+
+def test_launch_failure_text_fits_the_cli_and_names_the_usual_causes() -> None:
+    # exit 1:0 is what older Slurm releases report for the same failure: no special meaning
+    item = run(**{**LAUNCH_FAILED, "exit_code": 1, "exit_signal": None, "reason": None}).items[0]
+    assert item.code == "launch_failed"
+    assert item.explanation == (
+        "The job ended 5 s after it started on node-07, before hpclab's wrapper ran: there is no status file "
+        "and no stdout or stderr. Your program did not start, so this is not a bug in it. The usual causes are "
+        "on the node: a failed prolog, cgroup or container setup, or a filesystem that was not mounted. "
+        "Exclude node-07 for the next attempt."
+    )
+    # the CLI shows the first 300 characters: what happened, whose fault it is not, the usual causes
+    assert item.explanation.index(" Exclude node-07") <= 300
+    assert len(item.evidence) == 2  # no reason line when Slurm gave none
+
+
+def test_launch_failure_needs_the_wrapper_to_have_left_nothing() -> None:
+    # the same signal, but the wrapper wrote a status (started, never finished): the job did run
+    for app in ("killed", "exited_error"):
+        d = run(**{**LAUNCH_FAILED, "app_state": app})
+        assert d.codes() == ["killed_signal"] and d.items[0].title == "Killed by signal 53"
+    # a status file that could not be read is not a missing one
+    assert run(**{**LAUNCH_FAILED, "app_state": "unknown"}).primary_code == "killed_signal"
+    # no status, but something was printed: the job got as far as running a process
+    assert run(stdout="host=node-07\n", **LOGS_EMPTY).primary_code == "killed_signal"
+    d = run("slurmstepd: error: execve(): job.sbatch: Exec format error\n", **LOGS_EMPTY)
+    assert d.codes() == ["killed_signal"]
+
+
+def test_launch_failure_is_not_inferred_from_logs_that_were_not_read() -> None:
+    # An empty tail can mean "not read" (run_recover without logs, a timeout): unknown is not
+    # missing. This is the stored diagnosis of the real incident.
+    d = run(**LOGS_NOT_READ)
+    assert d.codes() == ["killed_signal"]
+    assert d.summary == "Killed by signal 53 (medium confidence). It was terminated by signal 53."
+    for partial in ({"stdout_exists": False}, {"stderr_exists": False}, {"stdout_exists": True}):
+        assert run(**{**LOGS_NOT_READ, **partial}).primary_code == "killed_signal"
+
+
+def test_log_files_that_exist_but_are_empty_still_mean_the_wrapper_wrote_nothing() -> None:
+    item = run(**LOGS_EMPTY).items[0]
+    assert (item.code, item.confidence) == ("launch_failed", "medium")
+    assert (
+        "before hpclab's wrapper wrote anything: there is no status file and nothing in stdout or stderr"
+        in (item.explanation)
+    )
+    # Slurm did open the log files, so signal 53 is not explained as an output-file problem
+    assert "cannot open" not in item.explanation and "The usual causes are on the node" in item.explanation
+    assert item.evidence[-1] == "attempt dir: no status.json; logs/stdout.log and logs/stderr.log are empty"
+    mixed = run(**{**LAUNCH_FAILED, "stderr_exists": True}).items[0]
+    assert mixed.evidence[-1] == "attempt dir: no status.json, no logs/stdout.log; logs/stderr.log is empty"
+
+
+@pytest.mark.parametrize(
+    ("elapsed_s", "code"), [(0, "launch_failed"), (120, "launch_failed"), (121, "killed_signal")]
+)
+def test_launch_failure_is_only_claimed_for_a_job_that_ended_within_two_minutes(
+    elapsed_s: int, code: str
+) -> None:
+    assert run(**{**LAUNCH_FAILED, "elapsed_s": elapsed_s}).primary_code == code
+
+
+def test_long_job_without_any_trace_is_not_called_a_launch_failure() -> None:
+    # 20 minutes without a status file or a log: files that were deleted or cannot be seen from
+    # the login node explain this as well as a launch that hung, so nothing new is claimed.
+    for facts in ({"elapsed_s": 1200}, {"elapsed_s": None}):
+        d = run(**{**LAUNCH_FAILED, **facts})
+        assert d.codes() == ["killed_signal"] and "exclude_nodes" not in d.items[0].resource_hint
+    d = run(**{**LAUNCH_FAILED, "elapsed_s": 1200, "exit_code": 1, "exit_signal": None})
+    assert d.codes() == ["unknown_failure"]
+    assert (
+        run(**{**LAUNCH_FAILED, "elapsed_s": 0})
+        .items[0]
+        .explanation.startswith(
+            "The job ended as soon as it started on node-07, before hpclab's wrapper ran:"
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    ("change", "code"),
+    [
+        ({"scheduler_state": "CANCELLED", "exit_signal": 15}, "cancelled"),
+        ({"scheduler_state": "CANCELLED by 1234", "exit_signal": 15}, "cancelled"),
+        ({"scheduler_state": "CANCELLED", "elapsed_s": 0, "node_list": "None assigned"}, "cancelled"),
+        ({"scheduler_state": "PREEMPTED"}, "preempted"),
+        ({"scheduler_state": "TIMEOUT", "elapsed_s": 60, "time_limit_s": 60}, "timeout"),
+        ({"scheduler_state": "DEADLINE"}, "timeout"),
+        ({"scheduler_state": "NODE_FAIL"}, "node_fail"),
+        ({"scheduler_state": "BOOT_FAIL"}, "node_fail"),
+        ({"scheduler_state": "OUT_OF_MEMORY", "exit_signal": 125}, "host_oom"),
+        # the memory cgroup killed it: SIGKILL with the request used up
+        ({"exit_signal": 9, "max_rss_bytes": 4 * GIB}, "host_oom"),
+        # hpclab's own checkpoint request, and the walltime warning signal, keep their diagnoses
+        ({"exit_signal": 10, "checkpoint_requested": True}, "cancelled"),
+        ({"exit_signal": 10}, "timeout"),
+        ({"exit_signal": 12}, "timeout"),
+        # never started: no node was assigned
+        ({"node_list": "None assigned"}, "killed_signal"),
+        ({"node_list": None}, "killed_signal"),
+        # still queued or running: nothing has failed yet
+        ({"scheduler_state": "PENDING", "exit_code": None, "exit_signal": None}, None),
+        ({"scheduler_state": "RUNNING", "exit_code": None, "exit_signal": None}, None),
+    ],
+)
+def test_other_ways_to_end_without_a_status_keep_their_diagnosis(
+    change: dict[str, Any], code: str | None
+) -> None:
+    d = run(**{**LAUNCH_FAILED, **change})
+    assert d.primary_code == code, d.codes()
+    assert "launch_failed" not in d.codes()
+    # exactly what the diagnosis was before the log files' existence was known
+    assert d == run(**{**LOGS_NOT_READ, **change})
+
+
+def test_launch_failure_does_not_blame_the_program_for_the_signal() -> None:
+    # SIGSEGV at launch is not "a compiled extension built against another torch"
+    assert run(**{**LAUNCH_FAILED, "exit_signal": 11}).codes() == ["launch_failed"]
+    assert run(**{**LAUNCH_FAILED, "exit_signal": 9}).codes() == ["launch_failed"]
+    assert run(**{**LOGS_NOT_READ, "exit_signal": 11}).primary_code == "segfault"
+
+
+def test_multi_node_launch_failure_names_suspects_and_excludes_none() -> None:
+    item = run(**{**LAUNCH_FAILED, "node_list": "node-[07-08]"}).items[0]
+    assert item.code == "launch_failed" and "exclude_nodes" not in item.resource_hint
+    assert item.resource_hint == {"suspect_nodes": "node-[07-08]"}
+    assert item.explanation.startswith("The job ended 5 s after it started on node-[07-08], before")
+    assert "probably not reachable, or not writable, from one of those nodes." in item.explanation
+
+
+def test_repeated_launch_failure_escalates_to_support() -> None:
+    first = run(**{**LAUNCH_FAILED, "checkpoint_available": False}).items[0]
+    assert first.suggested_strategies == ["retry", "contact_support"]
+    again = run(
+        **{**LAUNCH_FAILED, "checkpoint_available": False, "previous_codes": ("launch_failed",)}
+    ).items[0]
+    assert again.suggested_strategies == ["contact_support", "retry"]
+    assert "already failed the same way 1 time(s)" in again.explanation
+    # a resumed Run that dies at launch goes back to its checkpoint, not to step 0
+    resumed = run(**{**LAUNCH_FAILED, "checkpoint_available": True}).items[0]
+    assert resumed.suggested_strategies == ["resume", "retry", "contact_support"]
+
+
+def test_launch_failure_respects_the_output_contract() -> None:
+    for facts in (LAUNCH_FAILED, LOGS_EMPTY, {**LAUNCH_FAILED, "node_list": "node-[07-08]"}):
+        d = run(**facts)
+        item = d.items[0]
+        assert item.code in DIAGNOSIS_CODES and set(item.suggested_strategies) <= STRATEGIES
+        assert len(item.evidence) <= MAX_EVIDENCE_LINES
+        assert all(len(e) <= MAX_EVIDENCE_CHARS for e in item.evidence)
+        assert Diagnosis.model_validate_json(d.model_dump_json()) == d
+    token = FAKE_SECRETS["<FAKE_HF_TOKEN>"]
+    leaky = run(**{**LAUNCH_FAILED, "reason": f"Prolog failed HF_TOKEN={token} " + "x" * 400})
+    assert len(leaky.items[0].evidence) == 3 and token not in leaky.model_dump_json()
+    assert all(len(e) <= MAX_EVIDENCE_CHARS for e in leaky.items[0].evidence)

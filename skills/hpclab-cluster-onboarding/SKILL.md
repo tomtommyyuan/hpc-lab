@@ -74,3 +74,8 @@ code snapshot, HF/uv/torch caches on home.
 prepare the user's experiment with a `smoke` block and dispatch it: the smoke run goes first, and a
 passing smoke = the environment, paths and outputs work on a compute node. Keep compute off the login
 node entirely — HPC Lab never runs training, tests or data prep there, and neither should you.
+
+A smoke job diagnosed `launch_failed` died on its node before it started (no status, no logs). One such
+failure is inconclusive: run `hpclab onboard <cluster>` again (it has no option to exclude a node). If the
+next job dies the same way, stop and give both job ids to cluster support; when the two nodes differ, ask
+them whether compute nodes can write to the remote root.

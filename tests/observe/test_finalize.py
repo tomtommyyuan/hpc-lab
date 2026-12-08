@@ -311,6 +311,113 @@ def test_node_failure_records_a_ttl_node_observation(env: Env, monkeypatch: pyte
     assert env.attempt(aid)["app_state"] == "killed"
 
 
+def _died_at_launch(env: Env, node_list: str = "node-07") -> str:
+    """An attempt whose job Slurm ended 5 s after it started with exit 0:53. Nothing is put in
+    the attempt directory: no status.json and no log files, as on the real cluster."""
+    _, aid = seed(env, node_list=node_list)
+    failed = observation(
+        env, aid, "FAILED", node_list=node_list, reason="RaisedSignal:53(Real-time signal 19)"
+    )
+    with env.ctx.db.tx() as tx:
+        apply_observation(tx, env.ctx, attempt_id=aid, obs=failed)
+    acct(
+        env,
+        aid,
+        state="FAILED",
+        exit_code=0,
+        exit_signal=53,
+        elapsed_s=5,
+        time_limit_s=600,
+        node_list=node_list,
+        alloc_gpus=1,
+    )
+    return aid
+
+
+def _node_keys(env: Env) -> list[str]:
+    rows = env.ctx.db.all(
+        "SELECT obs_key FROM observations WHERE cluster_id=? AND obs_key LIKE 'node:%' ORDER BY obs_key",
+        (CLUSTER,),
+    )
+    return [r["obs_key"] for r in rows]
+
+
+def test_job_that_died_before_the_wrapper_started_is_a_launch_failure_on_its_node(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, emit = stub_budget_and_notify(monkeypatch)
+    aid = _died_at_launch(env)
+    res = finalize_attempt(env.ctx, item(aid))
+    assert res is not None and res.action == "done", res
+    a = env.attempt(aid)
+    assert a["app_state"] == "not_started" and (a["exit_code"], a["exit_signal"]) == (0, 53)
+    diag = json.loads(a["diagnosis_json"])
+    assert diag["primary_code"] == "launch_failed" and len(diag["items"]) == 1
+    primary = diag["items"][0]
+    assert primary["resource_hint"] == {"exclude_nodes": "node-07"}
+    assert primary["suggested_strategies"][0] == "retry"
+    assert primary["evidence"][1:] == [
+        "scheduler: reason=RaisedSignal:53(Real-time signal 19)",
+        "attempt dir: no status.json, no logs/stdout.log, no logs/stderr.log",
+    ]
+    assert (
+        "exit=0:53 elapsed=00:00:05" in primary["evidence"][0] and "nodes=node-07" in primary["evidence"][0]
+    )
+    # the node is remembered like a failed or sick one: two such attempts exclude it for every retry
+    assert _node_keys(env) == [f"node:node-07:launch_failed:{aid}"]
+    payload = json.loads(env.events(aid, "attempt.finalized")[0]["payload_json"])
+    assert payload["diagnosis"] == "launch_failed"
+    assert payload["node_observations"] == [f"node:node-07:launch_failed:{aid}"]
+    assert {"stdout log missing", "stderr log missing"} <= set(payload["notes"])
+    assert [c["event_type"] for c in emit.calls] == ["run.failed"]
+
+
+def test_logs_that_could_not_be_read_are_not_taken_for_missing_logs(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Unknown is not missing: when the log read fails, the job may well have printed something,
+    so the diagnosis stays what the scheduler facts alone support and no node is blamed."""
+    stub_budget_and_notify(monkeypatch)
+    aid = _died_at_launch(env)
+    env.transport.fail["read_tail"] = CommandFailed("tail helper died", CommandResult(["x"], 1, "", "", 0.1))
+    res = finalize_attempt(env.ctx, item(aid))
+    assert res is not None and res.action == "done", res
+    a = env.attempt(aid)
+    assert a["app_state"] == "not_started"
+    assert json.loads(a["diagnosis_json"])["primary_code"] == "killed_signal"
+    assert _node_keys(env) == []
+
+
+def test_empty_log_files_without_a_status_are_a_launch_failure_too(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    stub_budget_and_notify(monkeypatch)
+    aid = _died_at_launch(env)
+    d = env.attempt(aid)["remote_dir"]
+    env.transport.put(f"{d}/logs/stdout.log", "")
+    env.transport.put(f"{d}/logs/stderr.log", "\n")
+    finalize_attempt(env.ctx, item(aid))
+    primary = json.loads(env.attempt(aid)["diagnosis_json"])["items"][0]
+    assert primary["code"] == "launch_failed"
+    assert (
+        primary["evidence"][-1]
+        == "attempt dir: no status.json; logs/stdout.log and logs/stderr.log are empty"
+    )
+
+
+def test_output_without_a_status_is_not_a_launch_failure(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    stub_budget_and_notify(monkeypatch)
+    aid = _died_at_launch(env)
+    d = env.attempt(aid)["remote_dir"]
+    env.transport.put(f"{d}/logs/stdout.log", "[hpclab] attempt starting on node-07\n")
+    env.transport.put(f"{d}/logs/stderr.log", "")
+    finalize_attempt(env.ctx, item(aid))
+    a = env.attempt(aid)
+    assert a["app_state"] == "not_started"
+    assert json.loads(a["diagnosis_json"])["primary_code"] == "killed_signal"
+    assert _node_keys(env) == []
+
+
 def test_requeued_before_finalize_is_a_no_op(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
     settle, _ = stub_budget_and_notify(monkeypatch)
     _, aid = terminal(env, state="PREEMPTED")
