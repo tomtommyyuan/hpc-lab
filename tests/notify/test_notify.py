@@ -126,6 +126,39 @@ def test_channel_event_filters_and_aliases(nenv: NEnv) -> None:
     assert {rows[i]["state"] for i in ids} == {"queued"}  # immediate class
 
 
+# Every notification the services emit (observe, submission, workflows), by the name they use.
+EMITTED = [
+    "run.succeeded",
+    "run.failed",
+    "run.cancelled",
+    "workflow.finished",
+    "attempt.rejected",
+    # the emitters send these at once: something waits for the user
+    "auth_required",
+    "cluster_access",
+    "attempt.uncertain",
+    "attempt.duplicate_detected",
+    "attempt.unresolved",
+    "workflow.gate_failed",
+    "workflow.breaker_tripped",
+]
+
+
+@pytest.mark.parametrize("event", EMITTED)
+def test_a_channel_without_events_gets_every_notification(nenv: NEnv, event: str) -> None:
+    """A channel set up with a kind and a target only used to get five event types, one of which
+    nothing emits. "hpclab needs you to log in", a failed smoke gate, a tripped circuit breaker
+    and an unresolved submission were dropped before they were written."""
+    nenv.channels(nenv.recorder())
+    assert len(nenv.emit(event, "x_1")) == 1
+
+
+def test_a_channel_that_lists_events_gets_only_those(nenv: NEnv) -> None:
+    nenv.channels(nenv.recorder(events=["run.failed", "workflow.*"]))
+    got = [e for e in EMITTED if nenv.emit(e, "x_1")]
+    assert got == ["run.failed", "workflow.finished", "workflow.gate_failed", "workflow.breaker_tripped"]
+
+
 def test_same_channel_twice_across_clusters_is_one_channel(nenv: NEnv) -> None:
     rec = nenv.recorder()
     nenv.channels(rec)

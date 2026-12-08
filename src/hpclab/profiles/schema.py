@@ -107,15 +107,9 @@ class ClusterProfile(Model):
 class NotifyChannel(Model):
     kind: Literal["desktop", "ntfy", "slack_webhook", "command", "log"]
     target: str | None = None  # ntfy topic URL, webhook URL, or command path
-    events: list[str] = Field(
-        default_factory=lambda: [
-            "run.succeeded",
-            "run.failed",
-            "attempt.uncertain",
-            "workflow.finished",
-            "budget.threshold",
-        ]
-    )
+    # Names or prefixes ("run.failed", "workflow.*"). The default is everything: a fixed list
+    # here once left out what needs the user most (an expired login, a failed smoke gate).
+    events: list[str] = Field(default_factory=lambda: ["*"])
 
 
 class UserOverlay(Model):

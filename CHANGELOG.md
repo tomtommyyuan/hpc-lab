@@ -50,6 +50,12 @@ compatibility).
   `<...>` as a link; `&`, `<` and `>` are sent as entities now. An ntfy title outside ASCII,
   including the `…` that ends a shortened title, arrived with `?` in place of each such
   character; it is sent as RFC 2047 words, which ntfy decodes.
+- **Notifications that needed the user and were not sent.** A channel without an `events` list
+  got five event types, one of which nothing emits. "hpclab needs you to log in", a failed smoke
+  gate, a tripped circuit breaker, and a rejected, duplicate or unresolved submission were
+  dropped. Such a channel now gets every notification; run `hpclab cluster add <id>` once so a
+  cluster that is already registered picks this up. The quickstart shows how to set up and test
+  a channel.
 - **Test files missing from the repository.** Ignore rules meant for local state (`*.log`,
   `evidence/`) had kept 32 log fixtures and the 106 tests under `tests/evidence/` out of git, so
   a clean checkout failed 63 diagnosis tests. The files are tracked now, and a test fails if

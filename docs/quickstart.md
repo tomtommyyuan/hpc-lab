@@ -465,6 +465,30 @@ To run the example there, copy `tiny-classifier/hpclab.yaml` and set `cluster: m
 (keep one GPU of a type your site has if the partition refuses CPU-only jobs). Then repeat steps
 4 to 8 with that file.
 
+**Notifications.** hpclab can tell you when runs end and when it needs you: an expired login, a
+submission whose outcome is unknown, a failed smoke gate. Add channels to the overlay, then
+register the cluster again:
+
+```yaml
+# ~/.hpclab/clusters/mycluster.yaml
+notify:
+  - {kind: desktop}
+  - {kind: ntfy, target: "https://ntfy.sh/<a-topic-only-you-know>"}
+  - {kind: slack_webhook, target: "https://hooks.slack.com/services/<...>"}
+```
+
+```bash
+hpclab cluster add mycluster         # reads the overlay again
+hpclab notify test                   # one test message to every channel, now
+```
+
+A channel gets every notification unless it lists `events` (names or prefixes, such as
+`["run.failed", "workflow.*"]`). What needs you is sent at once; results wait up to 30 minutes
+and go out as one message per channel. A message carries run names, ids and states: paths, URLs
+and metric values are removed, and a channel's URL stays in the overlay file. Two more kinds:
+`command` pipes each message as JSON to a program of yours, `log` appends it to
+`logs/notifications.jsonl` in the hpclab home.
+
 One site is written out in full: [sites/hai.md](sites/hai.md) goes from VPN and MFA to the first
 job with the bundled profile, and `tiny-classifier/hpclab.hai.yaml` is the example's spec for
 that cluster.
