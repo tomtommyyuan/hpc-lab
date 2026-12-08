@@ -54,7 +54,10 @@ neither MCP, SSH nor SQLite. Concrete adapters are injected through `ServiceCont
   deadline: 90 % of the client's timeout (54 s for an MCP server, 108 s for the CLI with its
   default `--timeout 120`), 55 s when a client sends none, at most 1 h. Past it the caller gets a
   retryable `unavailable` envelope that says whether the work may still complete. A synchronous remote call inside a request is bounded by
-  `Settings.request_deadline_s` (20 s). Anything long (staging code, `sbatch`, reconcile,
+  `Settings.request_deadline_s` (20 s). `cluster_inspect` makes about a dozen such calls in one
+  request: each gets 17 s and all of them together 42.5 s, and the first call that gets no
+  answer ends the inspect, so a login node that is slow gets every check and one that hangs
+  costs 17 s. Anything long (staging code, `sbatch`, reconcile,
   downloads, dispatching a matrix) becomes an **Operation** plus outbox items, and the tool
   returns a receipt with `operation_ref` and `poll_after_ms`.
 * **Threads.** `controller-server` accepts connections; `worker-N` (2 by default) lease outbox
